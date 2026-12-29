@@ -28,17 +28,18 @@ module.exports = ({ embed, fmt }) => {
     const pool = await reactors(message);
     const winners = [];
     while (pool.length && winners.length < WINNERS) winners.push(...pool.splice(crypto.randomInt(pool.length), 1));
+    const share = Math.floor(POT / Math.max(1, winners.length)); // the whole pot is split between the winners
     for (const user of winners) {
-      try { store.adjust(`giveaway:${id}:${user}`, user, POT / WINNERS); }
+      try { store.adjust(`giveaway:${id}:${user}`, user, share); }
       catch (error) { if (!(error instanceof store.GemError)) throw error; }
     }
-    const text = winners.length ? `${winners.map((w) => `<@${w}>`).join(' ')}\n\nEach won ${fmt(POT / WINNERS)}!` : 'Nobody entered this time.';
+    const text = winners.length ? `${winners.map((w) => `<@${w}>`).join(' ')}\n\nEach won ${fmt(share)}!` : 'Nobody entered this time.';
     await message.edit({ embeds: [embed('🎊 Giveaway Ended', text)], allowedMentions: { parse: [] } });
   }
 
   async function post(channel) {
     const ends = Date.now() + EVERY;
-    const message = await channel.send({ embeds: [embed('🎉 Gem Giveaway', `${fmt(POT)} pot\nUp to **${WINNERS}** random winners get ${fmt(POT / WINNERS)} each.\n\nReact with 🎉 to enter. Ends <t:${Math.ceil(ends / 1000)}:R>.`)] });
+    const message = await channel.send({ embeds: [embed('🎉 Gem Giveaway', `${fmt(POT)} pot\nSplit between up to **${WINNERS}** random winners.\n\nReact with 🎉 to enter. Ends <t:${Math.ceil(ends / 1000)}:R>.`)] });
     store.setMeta('giveaway', JSON.stringify({ id: message.id, ends }));
     await message.react('🎉');
   }
