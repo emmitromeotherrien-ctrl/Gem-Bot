@@ -100,14 +100,14 @@ function lzw(pixels) {
   return Buffer.from(blocks);
 }
 
-function gif(frames, draw) {
+function gif(frames, draw, scene = 'bg') {
   const word = (n) => [n & 255, n >> 8];
   const colors = [];
   for (let n = 0; n < 256; n++) colors.push(...(n < 255 ? palette.subarray(n * 4, n * 4 + 3) : [0, 0, 0]));
   const parts = [Buffer.from('GIF89a'), Buffer.from([...word(W), ...word(H), 0xf7, 0, 0, ...colors])];
   let previous = null;
   for (let f = 0; f < frames; f++) {
-    const canvas = new Uint8ClampedArray(sprite('bg').data);
+    const canvas = new Uint8ClampedArray(sprite(scene).data);
     draw(canvas, f);
     const pixels = new Uint8Array(W * H);
     for (let p = 0; p < W * H; p++) pixels[p] = nearest(canvas[p * 4], canvas[p * 4 + 1], canvas[p * 4 + 2]);
@@ -137,14 +137,14 @@ const diceGif = (results, pick, won) => gif(25, (canvas, f) => {
   results.forEach((color, n) => {
     const step = Math.max(0, Math.min(15, f - n)); // dice land one after another
     const bounce = Math.abs(Math.sin((step / 15) * Math.PI * 2)) * (1 - step / 15) * 55;
-    paste(canvas, `die${color}_${step}`, 72 + n * 112, 100 - bounce);
+    paste(canvas, `die${color}_${step}`, 72 + n * 112, (n === 1 || n === 2 ? 86 : 104) - bounce);
   });
   if (f < 20) return;
   paste(canvas, `${COLOR[pick]}_s`, W / 2, 184);
-  text(canvas, `${results.filter((c) => c === pick).length} OF 4 ${COLOR[pick].toUpperCase()}`, W / 2, 184);
+  text(canvas, `${COLOR[pick].toUpperCase()} X ${results.filter((c) => c === pick).length}`, W / 2, 184);
   banner(canvas, won);
   if (won) confetti(canvas, f - 20);
-});
+}, 'table');
 
 const coinGif = (heads, won) => {
   const flips = heads ? 24 : 30; // ends on pose 0 (heads) or pose 6 (tails)
