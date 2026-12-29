@@ -73,9 +73,9 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const balance = store.settle(id, i.user.id, won);
     const title = dice ? '🎲 Rolling...' : '🪙 Flipping...';
     await i.deferReply({ flags: MessageFlags.Ephemeral });
-    const file = { attachment: dice ? diceGif(rolls) : coinGif(rolls[0] === 0), name: `${type}.gif` };
+    const file = { attachment: dice ? diceGif(rolls, names.indexOf(pick), won) : coinGif(rolls[0] === 0, won), name: `${type}.gif` };
     await i.editReply({ ...view(title, `You picked **${pick}**.`), files: [file] });
-    await sleep(3200);
+    await sleep(3000);
     const landed = rolls.map((n) => (dice ? `${COLORS[n][1]} ${names[n]}` : names[n])).join(' • ');
     const outcome = won ? `🎉 You won ${fmt(won)}!` : `You lost ${fmt(wager)}.`;
     await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `**${landed}**\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
