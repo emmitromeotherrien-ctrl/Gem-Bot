@@ -1,9 +1,8 @@
-Games · JS
 const crypto = require('node:crypto');
 const { MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const store = require('./database');
 const { GemError } = store;
- 
+
 const MAX_WAGER = 1e9;
 const PAYS = { dice: 3.8, flip: 1.95 };
 const TIMEOUT = 10 * 60_000;
@@ -12,13 +11,13 @@ const TILES = 20;
 const EDGE = 0.97; // mines pays 97% of fair odds
 const active = new Map(); // game id -> game
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
- 
+
 module.exports = ({ embed, fmt, parseAmount, gem }) => {
   const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
   const row = (...items) => new ActionRowBuilder().addComponents(...items);
   const view = (title, text, components = []) => ({ embeds: [embed(title, text)], components, allowedMentions: { parse: [] } });
- 
+
   const PANELS = {
     dice: ['DICE_CHANNEL_ID', '🎲 Colored Dice', `Pick a color and set a wager. If the die lands on your color you win ${PAYS.dice}x.`,
       () => COLORS.map(([name, square]) => button(`new:dice:${name}`, `${square} ${name}`))],
@@ -27,7 +26,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     mines: ['MINES_CHANNEL_ID', '💣 Mines', 'Set a wager and pick 1 to 19 mines. Each safe tile raises your payout. Cash out any time. Hit a mine and you lose the wager.',
       () => [button('new:mines', 'Play Mines', ButtonStyle.Primary)]],
   };
- 
+
   async function postPanels(client, forceNew = false) {
     for (const [key, [env, title, text, buttons]] of Object.entries(PANELS)) {
       const channel = await client.channels.fetch(process.env[env]);
@@ -41,10 +40,10 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       if (old) await old.delete().catch(() => null);
     }
   }
- 
+
   const clear = (game) => { clearTimeout(game.timer); active.delete(game.id); };
   const log = (error) => console.error('Game error:', error.message);
- 
+
   function expire(game) {
     clearTimeout(game.timer);
     game.timer = setTimeout(() => {
@@ -57,7 +56,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       } catch (error) { log(error); }
     }, TIMEOUT);
   }
- 
+
   // Dice and coinflip: the result is paid first, then the animation plays. Only the player sees it.
   async function instant(i, type, pick, wager) {
     const faces = type === 'dice' ? COLORS.map(([name, square]) => [name, `${square} ${name}`]) : [['Heads', '🙂 Heads'], ['Tails', '🦅 Tails']];
@@ -77,13 +76,13 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const outcome = won ? `🎉 You won ${fmt(won)}!` : `You lost ${fmt(wager)}.`;
     await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `# ${face}\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
   }
- 
+
   function payout(game) {
     let mult = EDGE;
     for (let k = 0; k < game.safe.size; k++) mult *= (TILES - k) / (TILES - game.mines.size - k);
     return game.safe.size ? Math.floor(game.wager * mult) : game.wager;
   }
- 
+
   function board(game, over = false, title = '💣 Mines', extra = '') {
     const rows = [0, 1, 2, 3].map((y) => row(...[0, 1, 2, 3, 4].map((x) => {
       const t = y * 5 + x;
@@ -95,14 +94,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     if (!over) rows.push(row(button(`cash:${game.id}`, `Cash out ${payout(game).toLocaleString('en-US')}`, ButtonStyle.Primary, !game.safe.size)));
     return view(title, `Wager: ${fmt(game.wager)} • Mines: **${game.mines.size}**\nSafe tiles: **${game.safe.size}**\n${extra}`, rows);
   }
- 
+
   function form(i, type, side = '') {
     const input = (id, label, hint) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12));
     const rows = [input('wager', 'Wager', '100, 1k, 1m')];
     if (type === 'mines') rows.push(input('mines', 'Number of mines (1 to 19)', '3'));
     return i.showModal(new ModalBuilder().setCustomId(`make:${type}:${side}`).setTitle('Set your wager').addComponents(...rows));
   }
- 
+
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
     if (wager > MAX_WAGER) throw new GemError('The maximum wager is 1b.');
@@ -118,7 +117,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     await i.reply({ ...board(game), flags: MessageFlags.Ephemeral });
     game.edit = (payload) => i.editReply(payload);
   }
- 
+
   async function handle(i) {
     const [action, id, extra] = i.customId.split(':');
     if (action === 'new') return form(i, id, extra);
@@ -142,7 +141,6 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const balance = store.settle(game.id, me, won);
     return i.update(board(game, true, '💰 Cashed Out', `You received ${fmt(won)}\nBalance: ${fmt(balance)}`));
   }
- 
+
   return { postPanels, handle };
 };
- 
