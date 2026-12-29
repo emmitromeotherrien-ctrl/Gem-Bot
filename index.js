@@ -68,8 +68,12 @@ async function startLeaderboard(client) {
 }
 
 const quiet = { parse: [] };
-const reply = (i, title, text, isPrivate = true) =>
-  i.reply({ embeds: [embed(title, text)], allowedMentions: quiet, flags: isPrivate ? MessageFlags.Ephemeral : undefined });
+// Private bot messages are removed after 60 seconds.
+const vanish = (i, message) => setTimeout(() => i.deleteReply(message).catch(() => null), 60_000).unref();
+const reply = async (i, title, text, isPrivate = true) => {
+  await i.reply({ embeds: [embed(title, text)], allowedMentions: quiet, flags: isPrivate ? MessageFlags.Ephemeral : undefined });
+  if (isPrivate) vanish(i);
+};
 const wait = (ms) => `<t:${Math.ceil((Date.now() + ms) / 1000)}:R>`;
 
 function parseAmount(input) {
@@ -105,6 +109,7 @@ const commands = [
 
 const games = require('./games')({ embed, fmt, parseAmount, gem });
 const startGiveaways = require('./giveaway')({ embed, fmt });
+const announce = require('./announce');
 
 async function handleCommand(i) {
   const name = i.commandName;
@@ -200,6 +205,7 @@ client.once(Events.ClientReady, async (ready) => {
   }
   startGiveaways(ready);
   await startLeaderboard(ready);
+  await announce(ready, gem.text).catch((error) => console.error('Announcement error:', error.message));
 });
 
 client.on(Events.InteractionCreate, async (i) => {
@@ -210,7 +216,10 @@ client.on(Events.InteractionCreate, async (i) => {
   } catch (error) {
     if (!(error instanceof GemError)) console.error('Interaction error:', error);
     const message = { embeds: [embed('⚠️ Oops', error instanceof GemError ? error.message : 'Something went wrong. Please try again.')], flags: MessageFlags.Ephemeral };
-    await (i.replied || i.deferred ? i.followUp(message) : i.reply(message)).catch((e) => console.error('Could not reply:', e.message));
+    try {
+      if (i.replied || i.deferred) vanish(i, await i.followUp(message));
+      else { await i.reply(message); vanish(i); }
+    } catch (e) { console.error('Could not reply:', e.message); }
   }
 });
 
