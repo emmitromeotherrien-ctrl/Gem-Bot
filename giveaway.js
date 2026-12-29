@@ -1,0 +1,70 @@
+const crypto = require('node:crypto');
+const store = require('./database');
+
+const POT = 150e6;
+const WINNERS = 10;
+const EVERY = 5 * 60_000;
+
+module.exports = ({ embed, fmt }) => {
+  async function reactors(message) {
+    const reaction = message.reactions.cache.get('🎉');
+    const ids = [];
+    let after;
+    while (reaction) {
+      const page = await reaction.users.fetch({ limit: 100, after });
+      ids.push(...[...page.values()].filter((u) => !u.bot).map((u) => u.id));
+      if (page.size < 100) break;
+      after = [...page.keys()].at(-1);
+    }
+    return ids;
+  }
+
+  async function draw(channel, id) {
+    const message = await channel.messages.fetch({ message: id, force: true }).catch((error) => {
+      if (error.code === 10008) return null; // message was deleted
+      throw error;
+    });
+    if (!message) return;
+    const pool = await reactors(message);
+    const winners = [];
+    while (pool.length && winners.length < WINNERS) winners.push(...pool.splice(crypto.randomInt(pool.length), 1));
+    for (const user of winners) {
+      try { store.adjust(`giveaway:${id}:${user}`, user, POT / WINNERS); }
+      catch (error) { if (!(error instanceof store.GemError)) throw error; }
+    }
+    const text = winners.length ? `${winners.map((w) => `<@${w}>`).join(' ')}\n\nEach won ${fmt(POT / WINNERS)}!` : 'Nobody entered this time.';
+    await message.edit({ embeds: [embed('🎊 Giveaway Ended', text)], allowedMentions: { parse: [] } });
+  }
+
+  async function post(channel) {
+    const ends = Date.now() + EVERY;
+    const message = await channel.send({ embeds: [embed('🎉 Gem Giveaway', `${fmt(POT)} pot\nUp to **${WINNERS}** random winners get ${fmt(POT / WINNERS)} each.\n\nReact with 🎉 to enter. Ends <t:${Math.ceil(ends / 1000)}:R>.`)] });
+    store.setMeta('giveaway', JSON.stringify({ id: message.id, ends }));
+    await message.react('🎉');
+  }
+
+  return function start(client) {
+    const channelId = process.env.GIVEAWAY_CHANNEL_ID;
+    if (!channelId) return console.log('Giveaways off: GIVEAWAY_CHANNEL_ID is not set.');
+    let busy = false;
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const current = JSON.parse(store.getMeta('giveaway') ?? 'null');
+        if (!current || Date.now() >= current.ends) {
+          const channel = await client.channels.fetch(channelId);
+          if (channel.guildId !== process.env.GUILD_ID) throw new Error('Channel is not in your server.');
+          if (current) await draw(channel, current.id);
+          await post(channel);
+        }
+      } catch (error) {
+        console.error('Giveaway error:', error.message);
+      }
+      busy = false;
+    };
+    tick();
+    setInterval(tick, 10_000);
+    console.log('Giveaways running.');
+  };
+};
