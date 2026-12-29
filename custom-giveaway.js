@@ -45,7 +45,9 @@ function parseAmount(input) {
     input.trim().replaceAll(',', '')
   );
 
-  if (!match) throw new Error('Enter an amount like 500, 1k, 10m, or 1b.');
+  if (!match) {
+    throw new Error('Enter an amount like 500, 1k, 10m, or 1b.');
+  }
 
   const scales = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
   const value = Number(match[1]) *
@@ -69,16 +71,16 @@ function parseDuration(input) {
 
   const units = {
     s: 1000,
-    m: 60_000,
-    h: 3_600_000,
-    d: 86_400_000
+    m: 60000,
+    h: 3600000,
+    d: 86400000
   };
 
   const duration = Number(match[1]) * units[match[2].toLowerCase()];
 
   if (
     !Number.isSafeInteger(duration) ||
-    duration < 30_000 ||
+    duration < 30000 ||
     duration > MAX_DURATION
   ) {
     throw new Error('Duration must be between 30 seconds and 7 days.');
@@ -114,14 +116,13 @@ async function finishGiveaway(client, id) {
     'SELECT user_id FROM custom_giveaway_entries WHERE giveaway_id = ?'
   ).all(id).map(row => row.user_id);
 
-  // Randomly select unique winners.
   const winners = [];
+
   while (entries.length && winners.length < giveaway.winners) {
     const index = crypto.randomInt(entries.length);
     winners.push(entries.splice(index, 1)[0]);
   }
 
-  // Mark ended and award the separate reward balance atomically.
   db.transaction(() => {
     const result = db.prepare(
       'UPDATE custom_giveaways SET ended = 1 WHERE id = ? AND ended = 0'
@@ -170,13 +171,11 @@ async function finishGiveaway(client, id) {
     : 'Nobody entered this giveaway.';
 
   await message.edit({
-    embeds: [
-      {
-        color: 0x7b2cbf,
-        title: '🎊 Giveaway Ended',
-        description
-      }
-    ],
+    embeds: [{
+      color: 0x7b2cbf,
+      title: '🎊 Giveaway Ended',
+      description
+    }],
     components: [entryButton(id, true)],
     allowedMentions: { parse: [] }
   });
@@ -189,6 +188,7 @@ function schedule(client, giveaway) {
 
   const timer = setTimeout(() => {
     timers.delete(giveaway.id);
+
     finishGiveaway(client, giveaway.id).catch(error => {
       console.error('Custom giveaway ending failed:', error);
     });
@@ -201,8 +201,8 @@ function schedule(client, giveaway) {
 const commands = [
   new SlashCommandBuilder()
     .setName('giveaway')
-    .setDescription('Admin: create a custom giveaway')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDescription('Moderator: create a custom community giveaway')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addStringOption(option =>
       option.setName('prize')
         .setDescription('Prize per winner, e.g. 10m')
@@ -252,9 +252,9 @@ async function handleCommand(interaction, { embed, fmt }) {
   if (interaction.commandName !== 'giveaway') return false;
 
   if (!interaction.memberPermissions?.has(
-    PermissionFlagsBits.Administrator
+    PermissionFlagsBits.ManageMessages
   )) {
-    throw new Error('Only administrators can create giveaways.');
+    throw new Error('You need Manage Messages permission to create giveaways.');
   }
 
   const amount = parseAmount(
