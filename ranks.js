@@ -1,4 +1,3 @@
-Ranks · JS
 // Balance ranks: roles, gradient colors and badge emojis.
 const store = require('./database');
 const badges = require('./badges');
