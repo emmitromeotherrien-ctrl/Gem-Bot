@@ -1,12 +1,29 @@
 // Database setup. Tables are created automatically on first start.
 const fs = require('node:fs');
 const path = require('node:path');
-const Database = require('better-sqlite3');
+const { DatabaseSync } = require('node:sqlite'); // built into Node.js, nothing to install
 
 const dir = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(dir, { recursive: true });
-const db = new Database(path.join(dir, 'gembot.db'));
-db.pragma('journal_mode = WAL');
+const db = new DatabaseSync(path.join(dir, 'gembot.db'));
+db.exec('PRAGMA journal_mode = WAL');
+
+// Runs all the database changes together, or none of them if something fails.
+let depth = 0;
+db.transaction = (fn) => (...args) => {
+  const name = `tx${++depth}`;
+  db.exec(`SAVEPOINT ${name}`);
+  try {
+    const result = fn(...args);
+    db.exec(`RELEASE ${name}`);
+    return result;
+  } catch (error) {
+    db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`);
+    throw error;
+  } finally {
+    depth--;
+  }
+};
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
