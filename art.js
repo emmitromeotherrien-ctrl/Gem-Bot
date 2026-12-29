@@ -123,7 +123,7 @@ function gif(frames, draw, scene = 'bg') {
 
 const COLOR = ['red', 'blue', 'green', 'yellow'];
 const short = (n) => {
-  for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (n >= size) return `${Math.floor((n / size) * 10) / 10}${letter}`;
+  for (const [size, letter] of [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (n >= size) return `${Math.floor((n / size) * 10) / 10}${letter}`;
   return String(n);
 };
 
