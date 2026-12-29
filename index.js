@@ -8,6 +8,7 @@ const {
 } = require('discord.js');
 const store = require('./database');
 const { GemError } = store;
+const ranks = require('./ranks');
 
 const { DISCORD_TOKEN, GUILD_ID, PORT } = process.env;
 for (const name of ['DISCORD_TOKEN', 'GUILD_ID', 'DICE_CHANNEL_ID', 'COINFLIP_CHANNEL_ID', 'MINES_CHANNEL_ID']) {
@@ -41,7 +42,7 @@ async function loadGem(app) {
 }
 
 function leaderboard() {
-  const rows = store.top().map((r, n) => `${['🥇', '🥈', '🥉'][n] ?? `**${n + 1}.**`} <@${r.id}>: ${fmt(r.balance)}`);
+  const rows = store.top().map((r, n) => `${['🥇', '🥈', '🥉'][n] ?? `**${n + 1}.**`} ${ranks.badge(r.balance)} <@${r.id}>: ${fmt(r.balance)}`);
   return embed('🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.');
 }
 
@@ -77,8 +78,8 @@ const reply = async (i, title, text, isPrivate = true) => {
 const wait = (ms) => `<t:${Math.ceil((Date.now() + ms) / 1000)}:R>`;
 
 function parseAmount(input) {
-  const match = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(input.trim().replaceAll(',', ''));
-  const scale = { k: 1e3, m: 1e6, b: 1e9 };
+  const match = /^(\d+(?:\.\d+)?)([kmbt])?$/i.exec(input.trim().replaceAll(',', ''));
+  const scale = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
   const value = match ? Number(match[1]) * (match[2] ? scale[match[2].toLowerCase()] : 1) : NaN;
   const rounded = Math.round(value);
   if (!Number.isSafeInteger(rounded) || rounded <= 0 || Math.abs(value - rounded) > 1e-6) {
@@ -121,7 +122,7 @@ async function handleCommand(i) {
   if (name === 'balance') {
     const target = i.options.getUser('member') ?? i.user;
     if (target.bot) throw new GemError('Bots do not have gem balances.');
-    return reply(i, 'Gem Balance', `<@${target.id}> has ${fmt(store.user(target.id).balance)}`);
+    return reply(i, 'Gem Balance', `<@${target.id}> has ${fmt(store.user(target.id).balance)}\nRank: ${ranks.label(store.user(target.id).balance)}`);
   }
 
   if (name === 'daily') {
@@ -185,7 +186,25 @@ async function handleComponent(i) {
   if (result.remaining === 0) await i.message.edit({ components: [] });
 }
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
+const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages];
+// Welcoming needs "Server Members Intent" switched on in the Developer Portal.
+if (env('WELCOME_CHANNEL_ID')) intents.push(GatewayIntentBits.GuildMembers);
+const client = new Client({ intents });
+
+client.on(Events.GuildMemberAdd, async (member) => {
+  if (member.guild.id !== GUILD_ID || member.user.bot) return;
+  try {
+    const channel = await client.channels.fetch(env('WELCOME_CHANNEL_ID'));
+    await channel.send({
+      content: `Welcome <@${member.id}>!`,
+      embeds: [embed('Welcome to Gem Hub!', `💬 Chat to earn gems.\n🎮 Play games with Gem Bot.\n🏆 Compete on the leaderboard.\n🎁 Join giveaways.\n💸 Tip other members.\n\nGet started, build your balance, and have fun! ${gem.text}`)],
+      allowedMentions: { users: [member.id] },
+    });
+  } catch (error) {
+    console.error('Welcome failed:', error.message);
+  }
+  await ranks.apply(member).catch((error) => console.error('Rank update failed:', error.message));
+});
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
@@ -204,6 +223,7 @@ client.once(Events.ClientReady, async (ready) => {
     console.error('Game panels failed. Check the three channel IDs and permissions.', error.message);
   }
   startGiveaways(ready);
+  ranks.start(ready).catch((error) => console.error('Ranks failed:', error.message));
   await startLeaderboard(ready);
   await announce(ready, gem.text).catch((error) => console.error('Announcement error:', error.message));
 });
