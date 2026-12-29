@@ -1,0 +1,178 @@
+const http = require('node:http');
+const crypto = require('node:crypto');
+const {
+  Client, GatewayIntentBits, Events, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
+} = require('discord.js');
+const store = require('./database');
+const { GemError } = store;
+
+const { DISCORD_TOKEN, GUILD_ID, PORT } = process.env;
+for (const name of ['DISCORD_TOKEN', 'GUILD_ID', 'DICE_CHANNEL_ID', 'COINFLIP_CHANNEL_ID', 'MINES_CHANNEL_ID']) {
+  if (!process.env[name]) { console.error(`Missing environment variable: ${name}`); process.exit(1); }
+}
+
+// Settings you can change
+const CHAT_REWARD = 2;
+const CHAT_COOLDOWN = 60_000;
+const DAILY_REWARD = 500;
+const DAY = 86_400_000;
+const fmt = (n) => `💎 **${n.toLocaleString('en-US')}**`;
+const embed = (title, text) => new EmbedBuilder().setColor(0x7b2cbf).setTitle(title).setDescription(text).setFooter({ text: 'Gem Hub • Gems have no cash value' });
+const quiet = { parse: [] };
+const reply = (i, title, text, isPrivate = true) =>
+  i.reply({ embeds: [embed(title, text)], allowedMentions: quiet, flags: isPrivate ? MessageFlags.Ephemeral : undefined });
+const wait = (ms) => `<t:${Math.ceil((Date.now() + ms) / 1000)}:R>`;
+
+function parseAmount(input) {
+  const match = /^(\d+(?:\.\d+)?)([kmb])?$/i.exec(input.trim().replaceAll(',', ''));
+  const scale = { k: 1e3, m: 1e6, b: 1e9 };
+  const value = match ? Number(match[1]) * (match[2] ? scale[match[2].toLowerCase()] : 1) : NaN;
+  const rounded = Math.round(value);
+  if (!Number.isSafeInteger(rounded) || rounded <= 0 || Math.abs(value - rounded) > 1e-6) {
+    throw new GemError('Invalid amount. Use a positive whole number such as `500`, `1k`, `10k`, `1m`, `100m` or `1b`.');
+  }
+  return rounded;
+}
+
+const amountOption = (o, text = 'Example: 500, 1k, 10m, 1b') => o.setName('amount').setDescription(text).setRequired(true).setMaxLength(24);
+const adminCommand = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description).setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+
+const commands = [
+  new SlashCommandBuilder().setName('balance').setDescription('Show a gem balance')
+    .addUserOption((o) => o.setName('member').setDescription('Another member')),
+  new SlashCommandBuilder().setName('daily').setDescription('Collect your daily gems'),
+  new SlashCommandBuilder().setName('tip').setDescription('Send gems to a member')
+    .addUserOption((o) => o.setName('member').setDescription('Who to tip').setRequired(true))
+    .addStringOption((o) => amountOption(o)),
+  new SlashCommandBuilder().setName('leaderboard').setDescription('Show the richest members'),
+  adminCommand('give', 'Admin: start a gem giveaway')
+    .addStringOption((o) => amountOption(o, 'Gems each winner gets'))
+    .addIntegerOption((o) => o.setName('winners').setDescription('How many can claim (default 1)').setMinValue(1).setMaxValue(100)),
+  adminCommand('addgems', 'Admin: add or remove gems')
+    .addUserOption((o) => o.setName('member').setDescription('Member to adjust').setRequired(true))
+    .addStringOption((o) => amountOption(o, 'Example: 10k (or -10k to remove)')),
+  adminCommand('gamepanel', 'Admin: repost the game panel'),
+].map((c) => c.setDMPermission(false).toJSON());
+
+const games = require('./games')({ embed, fmt, parseAmount });
+
+async function handleCommand(i) {
+  const name = i.commandName;
+  if (['give', 'addgems', 'gamepanel'].includes(name) && !i.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    throw new GemError('Only administrators can use this command.');
+  }
+
+  if (name === 'balance') {
+    const target = i.options.getUser('member') ?? i.user;
+    if (target.bot) throw new GemError('Bots do not have gem balances.');
+    return reply(i, '💎 Gem Balance', `<@${target.id}> has ${fmt(store.user(target.id).balance)}`);
+  }
+
+  if (name === 'daily') {
+    const result = store.timedReward('last_daily', i.user.id, DAILY_REWARD, DAY);
+    if (result.left) return reply(i, '⏳ Daily Reward', `Come back ${wait(result.left)}.`);
+    return reply(i, '🎁 Daily Reward', `You collected ${fmt(DAILY_REWARD)}\nBalance: ${fmt(result.balance)}`);
+  }
+
+  if (name === 'tip') {
+    const target = i.options.getUser('member');
+    if (target.id === i.user.id) throw new GemError('You cannot tip yourself.');
+    if (target.bot) throw new GemError('You cannot tip bots.');
+    if (!i.options.getMember('member')) throw new GemError('That person is not in this server.');
+    const amount = parseAmount(i.options.getString('amount'));
+    const left = store.tip(i.id, i.user.id, target.id, amount);
+    return reply(i, '💜 Gems Sent', `<@${i.user.id}> tipped <@${target.id}> ${fmt(amount)}\nSender balance: ${fmt(left)}`, false);
+  }
+
+  if (name === 'leaderboard') {
+    const rows = store.top().map((r, n) => `${['🥇', '🥈', '🥉'][n] ?? `**${n + 1}.**`} <@${r.id}>: ${fmt(r.balance)}`);
+    return reply(i, '🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.', false);
+  }
+
+  if (name === 'give') {
+    const amount = parseAmount(i.options.getString('amount'));
+    const winners = i.options.getInteger('winners') ?? 1;
+    store.createGiveaway(i.id, amount, winners);
+    const button = new ButtonBuilder().setCustomId(`claim:${i.id}`).setLabel('Claim').setEmoji('🎁').setStyle(ButtonStyle.Success);
+    return i.reply({
+      embeds: [embed('🎉 Gem Giveaway', `The first **${winners}** member(s) to press Claim get ${fmt(amount)} each!`)],
+      components: [new ActionRowBuilder().addComponents(button)],
+    });
+  }
+
+  if (name === 'addgems') {
+    const target = i.options.getUser('member');
+    if (target.bot) throw new GemError('Bots cannot hold gems.');
+    const text = i.options.getString('amount').trim();
+    const remove = text.startsWith('-');
+    const amount = parseAmount(remove ? text.slice(1) : text);
+    const balance = store.adjust(i.id, target.id, remove ? -amount : amount);
+    return reply(i, '🛠️ Balance Updated', `${remove ? 'Removed' : 'Added'} ${fmt(amount)} ${remove ? 'from' : 'to'} <@${target.id}>\nNew balance: ${fmt(balance)}`);
+  }
+
+  if (name === 'gamepanel') {
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    await games.postPanels(i.client, true);
+    return i.editReply('✅ Game panels posted.');
+  }
+}
+
+async function handleComponent(i) {
+  const [type, id] = i.customId.split(':');
+  if (type !== 'claim') return games.handle(i);
+  const result = store.claim(id, i.user.id);
+  await reply(i, '🎁 Claimed', `You received ${fmt(result.amount)}\nBalance: ${fmt(result.balance)}`);
+  if (result.remaining === 0) await i.message.edit({ components: [] });
+}
+
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages] });
+
+client.once(Events.ClientReady, async (ready) => {
+  console.log(`Logged in as ${ready.user.tag}`);
+  store.refundAll(); // return wagers from games interrupted by a restart
+  try {
+    await ready.application.commands.set(commands, GUILD_ID);
+    console.log('Slash commands registered.');
+  } catch (error) {
+    console.error('Command registration failed. Check GUILD_ID and that the bot was invited.', error.message);
+  }
+  try {
+    await games.postPanels(ready);
+    console.log('Game panels ready.');
+  } catch (error) {
+    console.error('Game panels failed. Check the three channel IDs and permissions.', error.message);
+  }
+});
+
+client.on(Events.InteractionCreate, async (i) => {
+  if (i.guildId !== GUILD_ID) return;
+  try {
+    if (i.isChatInputCommand()) await handleCommand(i);
+    else if (i.isButton() || i.isModalSubmit()) await handleComponent(i);
+  } catch (error) {
+    if (!(error instanceof GemError)) console.error('Interaction error:', error);
+    const message = { embeds: [embed('⚠️ Oops', error instanceof GemError ? error.message : 'Something went wrong. Please try again.')], flags: MessageFlags.Ephemeral };
+    await (i.replied || i.deferred ? i.followUp(message) : i.reply(message)).catch((e) => console.error('Could not reply:', e.message));
+  }
+});
+
+client.on(Events.MessageCreate, (message) => {
+  if (message.guildId !== GUILD_ID || message.author.bot || message.webhookId || message.system) return;
+  try {
+    store.timedReward('last_chat', message.author.id, CHAT_REWARD, CHAT_COOLDOWN);
+  } catch (error) {
+    console.error('Chat reward error:', error.message);
+  }
+});
+
+client.on(Events.Error, (error) => console.error('Discord error:', error.message));
+process.on('unhandledRejection', (error) => console.error('Unhandled error:', error));
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, async () => { await client.destroy(); store.db.close(); process.exit(0); });
+}
+
+// Some hosts require an open web port. Only starts if the host sets PORT.
+if (PORT) http.createServer((req, res) => res.end('Gem Bot is running')).listen(PORT);
+
+client.login(DISCORD_TOKEN).catch((error) => { console.error('Login failed. Check DISCORD_TOKEN.', error.message); process.exit(1); });
