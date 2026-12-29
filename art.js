@@ -156,7 +156,7 @@ const coinGif = (heads, won) => {
     text(canvas, heads ? 'HEADS' : 'TAILS', W / 2, 32);
     banner(canvas, won);
     if (won) confetti(canvas, f - flips);
-  });
+  }, 'table');
 };
 
 module.exports = { diceGif, coinGif };
