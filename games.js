@@ -13,7 +13,7 @@ const EDGE = 0.97; // mines pays 97% of fair odds
 const active = new Map(); // game id -> game
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  
-module.exports = ({ embed, fmt, parseAmount }) => {
+module.exports = ({ embed, fmt, parseAmount, gem }) => {
   const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
   const row = (...items) => new ActionRowBuilder().addComponents(...items);
@@ -89,7 +89,8 @@ module.exports = ({ embed, fmt, parseAmount }) => {
       const t = y * 5 + x;
       const safe = game.safe.has(t);
       const mine = over && game.mines.has(t);
-      return button(`tile:${game.id}:${t}`, safe ? '💎' : mine ? '💣' : '❔', safe ? ButtonStyle.Success : mine ? ButtonStyle.Danger : ButtonStyle.Secondary, over || safe);
+      if (safe) return new ButtonBuilder().setCustomId(`tile:${game.id}:${t}`).setEmoji(gem.id ?? '💎').setStyle(ButtonStyle.Success).setDisabled(true);
+      return button(`tile:${game.id}:${t}`, mine ? '💣' : '❔', mine ? ButtonStyle.Danger : ButtonStyle.Secondary, over);
     })));
     if (!over) rows.push(row(button(`cash:${game.id}`, `Cash out ${payout(game).toLocaleString('en-US')}`, ButtonStyle.Primary, !game.safe.size)));
     return view(title, `Wager: ${fmt(game.wager)} • Mines: **${game.mines.size}**\nSafe tiles: **${game.safe.size}**\n${extra}`, rows);
