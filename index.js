@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const {
@@ -13,14 +15,58 @@ for (const name of ['DISCORD_TOKEN', 'GUILD_ID', 'DICE_CHANNEL_ID', 'COINFLIP_CH
 }
 
 // Settings you can change
-const CHAT_REWARD = 100_000;
+const CHAT_REWARD = 200_000;
 const CHAT_COOLDOWN = 5_000; // set to 0 to pay every single message
 const WHEEL = [ // [prize, chances out of 1000]
   [1e6, 500], [2e6, 250], [5e6, 130], [10e6, 70], [25e6, 35], [50e6, 12], [100e6, 3],
 ];
 const DAY = 86_400_000;
-const fmt = (n) => `💎 **${n.toLocaleString('en-US')}**`;
-const embed = (title, text) => new EmbedBuilder().setColor(0x7b2cbf).setTitle(title).setDescription(text).setFooter({ text: 'Gem Hub • Gems have no cash value' });
+const env = (name) => process.env[name]?.trim();
+const NO_REWARD = new Set(['DICE_CHANNEL_ID', 'COINFLIP_CHANNEL_ID', 'MINES_CHANNEL_ID', 'GIVEAWAY_CHANNEL_ID', 'LEADERBOARD_CHANNEL_ID'].map(env).filter(Boolean));
+const ONLY_IN = { daily: env('DAILY_CHANNEL_ID'), balance: env('BALANCE_CHANNEL_ID') };
+
+const gem = { text: '💎', id: null, url: null };
+const fmt = (n) => `${gem.text} **${n.toLocaleString('en-US')}**`;
+const embed = (title, text) => new EmbedBuilder().setColor(0x7b2cbf).setTitle(title).setDescription(text).setThumbnail(gem.url)
+  .setFooter({ text: 'Gem Hub • Gems have no cash value', iconURL: gem.url ?? undefined });
+
+// Uploads gem.png once as the bot's own emoji, then uses it everywhere.
+async function loadGem(app) {
+  const image = fs.readFileSync(path.join(__dirname, 'gem.png'));
+  const name = `gem_${crypto.createHash('sha1').update(image).digest('hex').slice(0, 8)}`;
+  const emojis = await app.emojis.fetch();
+  const emoji = emojis.find((e) => e.name === name)
+    ?? await app.emojis.create({ attachment: image, name });
+  Object.assign(gem, { text: `<:${name}:${emoji.id}>`, id: emoji.id, url: emoji.imageURL({ extension: 'png', size: 128 }) });
+}
+
+function leaderboard() {
+  const rows = store.top().map((r, n) => `${['🥇', '🥈', '🥉'][n] ?? `**${n + 1}.**`} <@${r.id}>: ${fmt(r.balance)}`);
+  return embed('🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.');
+}
+
+// Keeps one message in the leaderboard channel and edits it every minute.
+async function startLeaderboard(client) {
+  const channelId = env('LEADERBOARD_CHANNEL_ID');
+  if (!channelId) return console.log('Live leaderboard off: LEADERBOARD_CHANNEL_ID is not set.');
+  const refresh = async () => {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      if (channel.guildId !== GUILD_ID) throw new Error('Channel is not in your server.');
+      const payload = { embeds: [leaderboard().setTimestamp()], allowedMentions: { parse: [] } };
+      const saved = store.getMeta('board');
+      const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
+      if (old) await old.edit(payload);
+      else store.setMeta('board', (await channel.send(payload)).id);
+    } catch (error) {
+      console.error('Leaderboard error:', error.message);
+    }
+    setTimeout(refresh, 60_000);
+  };
+  await refresh();
+  console.log('Leaderboard running.');
+}
+
 const quiet = { parse: [] };
 const reply = (i, title, text, isPrivate = true) =>
   i.reply({ embeds: [embed(title, text)], allowedMentions: quiet, flags: isPrivate ? MessageFlags.Ephemeral : undefined });
@@ -57,11 +103,12 @@ const commands = [
   adminCommand('gamepanel', 'Admin: repost the game panel'),
 ].map((c) => c.setDMPermission(false).toJSON());
 
-const games = require('./games')({ embed, fmt, parseAmount });
+const games = require('./games')({ embed, fmt, parseAmount, gem });
 const startGiveaways = require('./giveaway')({ embed, fmt });
 
 async function handleCommand(i) {
   const name = i.commandName;
+  if (ONLY_IN[name] && i.channelId !== ONLY_IN[name]) throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);
   if (['give', 'addgems', 'gamepanel'].includes(name) && !i.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
     throw new GemError('Only administrators can use this command.');
   }
@@ -69,7 +116,7 @@ async function handleCommand(i) {
   if (name === 'balance') {
     const target = i.options.getUser('member') ?? i.user;
     if (target.bot) throw new GemError('Bots do not have gem balances.');
-    return reply(i, '💎 Gem Balance', `<@${target.id}> has ${fmt(store.user(target.id).balance)}`);
+    return reply(i, 'Gem Balance', `<@${target.id}> has ${fmt(store.user(target.id).balance)}`);
   }
 
   if (name === 'daily') {
@@ -95,10 +142,7 @@ async function handleCommand(i) {
     return reply(i, '💜 Gems Sent', `<@${i.user.id}> tipped <@${target.id}> ${fmt(amount)}\nSender balance: ${fmt(left)}`, false);
   }
 
-  if (name === 'leaderboard') {
-    const rows = store.top().map((r, n) => `${['🥇', '🥈', '🥉'][n] ?? `**${n + 1}.**`} <@${r.id}>: ${fmt(r.balance)}`);
-    return reply(i, '🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.', false);
-  }
+  if (name === 'leaderboard') return i.reply({ embeds: [leaderboard()], allowedMentions: quiet });
 
   if (name === 'give') {
     const amount = parseAmount(i.options.getString('amount'));
@@ -141,6 +185,7 @@ const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBit
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
   store.refundAll(); // return wagers from games interrupted by a restart
+  await loadGem(ready.application).catch((error) => console.error('Gem icon failed. Is gem.png on GitHub?', error.message));
   try {
     await ready.application.commands.set(commands, GUILD_ID);
     console.log('Slash commands registered.');
@@ -154,6 +199,7 @@ client.once(Events.ClientReady, async (ready) => {
     console.error('Game panels failed. Check the three channel IDs and permissions.', error.message);
   }
   startGiveaways(ready);
+  await startLeaderboard(ready);
 });
 
 client.on(Events.InteractionCreate, async (i) => {
@@ -170,6 +216,7 @@ client.on(Events.InteractionCreate, async (i) => {
 
 client.on(Events.MessageCreate, (message) => {
   if (message.guildId !== GUILD_ID || message.author.bot || message.webhookId || message.system) return;
+  if (NO_REWARD.has(message.channelId) || NO_REWARD.has(message.channel?.parentId)) return;
   try {
     store.timedReward('last_chat', message.author.id, CHAT_REWARD, CHAT_COOLDOWN);
   } catch (error) {
