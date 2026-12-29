@@ -1,3 +1,4 @@
+JavaScript
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,6 +21,7 @@ const {
 const store = require('./database');
 const { GemError } = store;
 const ranks = require('./ranks');
+const customGiveaways = require('./custom-giveaway');
 
 const {
   DISCORD_TOKEN,
@@ -279,7 +281,9 @@ const commands = [
     )
     .addStringOption(option =>
       amountOption(option, 'Example: 10k or -10k to remove')
-    )
+    ),
+
+  ...customGiveaways.commands
 ].map(command =>
   command.setDMPermission(false).toJSON()
 );
@@ -410,6 +414,13 @@ async function updateMemberRank(client, userId) {
 
 async function handleCommand(interaction) {
   const name = interaction.commandName;
+
+  if (name === 'giveaway' || name === 'rewardbalance') {
+    return customGiveaways.handleCommand(interaction, {
+      embed,
+      fmt
+    });
+  }
 
   if (
     ONLY_IN[name] &&
@@ -582,6 +593,10 @@ async function handleCommand(interaction) {
 // BUTTONS
 
 async function handleComponent(interaction) {
+  if (interaction.customId.startsWith('custom-giveaway:')) {
+    return customGiveaways.handleButton(interaction);
+  }
+
   if (interaction.customId === 'invite_stats') {
     const stats = store.inviteStats(interaction.user.id);
 
@@ -748,7 +763,13 @@ client.once(Events.ClientReady, async ready => {
 
     startGiveaways(ready);
   } catch (error) {
-    console.error('Giveaways failed to start:', error.message);
+    console.error('Automatic giveaways failed:', error.message);
+  }
+
+  try {
+    customGiveaways.start(ready);
+  } catch (error) {
+    console.error('Custom giveaways failed:', error.message);
   }
 
   try {
@@ -781,7 +802,7 @@ client.on(Events.InteractionCreate, async interaction => {
           '⚠️ Oops',
           error instanceof GemError
             ? error.message
-            : 'Something went wrong. Please try again.'
+            : error.message || 'Something went wrong. Please try again.'
         )
       ],
       flags: MessageFlags.Ephemeral,
@@ -834,7 +855,7 @@ client.on(Events.MessageCreate, async message => {
     }
   } catch (error) {
     console.error('Chat reward error:', error.message);
-  }
+}
 });
 
 // ERROR HANDLING
