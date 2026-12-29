@@ -1,10 +1,11 @@
 const crypto = require('node:crypto');
 const { MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const store = require('./database');
+const { diceGif, coinGif } = require('./art');
 const { GemError } = store;
 
 const MAX_WAGER = 1e9;
-const PAYS = { dice: 3.8, flip: 1.95 };
+const PAYS = { dice: 1.4, flip: 1.95 };
 const TIMEOUT = 10 * 60_000;
 const COLORS = [['Red', '🟥'], ['Blue', '🟦'], ['Green', '🟩'], ['Yellow', '🟨']];
 const TILES = 20;
@@ -19,7 +20,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
   const view = (title, text, components = []) => ({ embeds: [embed(title, text)], components, allowedMentions: { parse: [] } });
 
   const PANELS = {
-    dice: ['DICE_CHANNEL_ID', '🎲 Colored Dice', `Pick a color and set a wager. If the die lands on your color you win ${PAYS.dice}x.`,
+    dice: ['DICE_CHANNEL_ID', '🎲 Colored Dice', `Pick a color and set a wager. Four dice roll at once. If any die lands on your color you win ${PAYS.dice}x.`,
       () => COLORS.map(([name, square]) => button(`new:dice:${name}`, `${square} ${name}`))],
     flip: ['COINFLIP_CHANNEL_ID', '🪙 Coinflip', `Pick heads or tails against the server. A correct call wins ${PAYS.flip}x.`,
       () => [button('new:flip:Heads', 'Heads', ButtonStyle.Primary), button('new:flip:Tails', 'Tails', ButtonStyle.Primary)]],
@@ -52,29 +53,33 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
         if (game.type === 'mines' && game.safe.size) store.settle(game.id, game.owner, payout(game));
         else store.refund(game.id);
         const note = 'This game timed out. Wagers were refunded, or your Mines winnings were cashed out.';
-        game.edit?.(view('⌛ Game Closed', note)).catch(log);
+        game.edit?.(view('⌛ Game Closed', note)).then(() => vanish(game.last)).catch(log);
       } catch (error) { log(error); }
     }, TIMEOUT);
   }
 
-  // Dice and coinflip: the result is paid first, then the animation plays. Only the player sees it.
+  // Removes a finished game from the channel after 60 seconds.
+  const vanish = (i) => setTimeout(() => i.deleteReply().catch(() => null), 60_000).unref();
+
+  // Dice and coinflip: the result is paid first, then the 3D animation plays. Only the player sees it.
   async function instant(i, type, pick, wager) {
-    const faces = type === 'dice' ? COLORS.map(([name, square]) => [name, `${square} ${name}`]) : [['Heads', '🙂 Heads'], ['Tails', '🦅 Tails']];
-    if (!faces.some(([name]) => name === pick)) throw new GemError('This panel is old. Use the newest one.');
+    const dice = type === 'dice';
+    const names = dice ? COLORS.map(([name]) => name) : ['Heads', 'Tails'];
+    if (!names.includes(pick)) throw new GemError('This panel is old. Use the newest one.');
+    const rolls = Array.from({ length: dice ? 4 : 1 }, () => crypto.randomInt(names.length));
+    const won = rolls.some((n) => names[n] === pick) ? Math.floor(wager * PAYS[type]) : 0;
     const id = crypto.randomUUID();
-    const [result, face] = faces[crypto.randomInt(faces.length)];
-    const won = result === pick ? Math.floor(wager * PAYS[type]) : 0;
     store.stake(id, i.user.id, wager);
     const balance = store.settle(id, i.user.id, won);
-    const title = type === 'dice' ? '🎲 Rolling...' : '🪙 Flipping...';
-    await i.reply({ ...view(title, `# ${faces[0][1]}`), flags: MessageFlags.Ephemeral });
-    for (let f = 1; f <= 4; f++) {
-      await sleep(700);
-      await i.editReply(view(title, `# ${faces[f % faces.length][1]}`));
-    }
-    await sleep(700);
+    const title = dice ? '🎲 Rolling...' : '🪙 Flipping...';
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const file = { attachment: dice ? diceGif(rolls) : coinGif(rolls[0] === 0), name: `${type}.gif` };
+    await i.editReply({ ...view(title, `You picked **${pick}**.`), files: [file] });
+    await sleep(3200);
+    const landed = rolls.map((n) => (dice ? `${COLORS[n][1]} ${names[n]}` : names[n])).join(' • ');
     const outcome = won ? `🎉 You won ${fmt(won)}!` : `You lost ${fmt(wager)}.`;
-    await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `# ${face}\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
+    await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `**${landed}**\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
+    vanish(i);
   }
 
   function payout(game) {
@@ -115,7 +120,8 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     active.set(game.id, game);
     expire(game);
     await i.reply({ ...board(game), flags: MessageFlags.Ephemeral });
-    game.edit = (payload) => i.editReply(payload);
+    game.last = i;
+    game.edit = (payload) => game.last.editReply(payload);
   }
 
   async function handle(i) {
@@ -127,11 +133,13 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const me = i.user.id;
     if (me !== game.owner) throw new GemError('This is not your game.');
     const tile = Number(extra);
+    game.last = i;
     if (action === 'tile') {
       if (game.mines.has(tile)) {
         clear(game);
         store.settle(game.id, me, 0);
-        return i.update(board(game, true, '💥 Boom!', `You lost ${fmt(game.wager)}.`));
+        await i.update(board(game, true, '💥 Boom!', `You lost ${fmt(game.wager)}.`));
+        return vanish(i);
       }
       game.safe.add(tile);
       if (game.safe.size < TILES - game.mines.size) { expire(game); return i.update(board(game)); }
@@ -139,7 +147,8 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const won = payout(game); // cash out, or every safe tile found
     clear(game);
     const balance = store.settle(game.id, me, won);
-    return i.update(board(game, true, '💰 Cashed Out', `You received ${fmt(won)}\nBalance: ${fmt(balance)}`));
+    await i.update(board(game, true, '💰 Cashed Out', `You received ${fmt(won)}\nBalance: ${fmt(balance)}`));
+    vanish(i);
   }
 
   return { postPanels, handle };
