@@ -2,18 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
-
 const {
-  Client,
-  GatewayIntentBits,
-  Events,
-  MessageFlags,
-  PermissionFlagsBits,
-  SlashCommandBuilder,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle
+  Client, GatewayIntentBits, Events, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle
 } = require('discord.js');
 
 const store = require('./database');
@@ -21,11 +12,7 @@ const { GemError } = store;
 const ranks = require('./ranks');
 const customGiveaways = require('./custom-giveaway');
 
-const {
-  DISCORD_TOKEN,
-  GUILD_ID,
-  PORT
-} = process.env;
+const { DISCORD_TOKEN, GUILD_ID, PORT } = process.env;
 
 if (!DISCORD_TOKEN || !GUILD_ID) {
   console.error('Missing DISCORD_TOKEN or GUILD_ID.');
@@ -40,14 +27,9 @@ const DAY = 86_400_000;
 
 const env = name => process.env[name]?.trim();
 
-const gem = {
-  text: '💎',
-  id: null,
-  url: null
-};
+const gem = { text: '💎', id: null, url: null };
 
-const fmt = amount =>
-  `${gem.text} **${Number(amount).toLocaleString('en-US')}**`;
+const fmt = amount => `${gem.text} **${Number(amount).toLocaleString('en-US')}**`;
 
 const embed = (title, description) =>
   new EmbedBuilder()
@@ -55,70 +37,37 @@ const embed = (title, description) =>
     .setTitle(title)
     .setDescription(description)
     .setThumbnail(gem.url)
-    .setFooter({
-      text: 'Gem Hub • Gems have no cash value',
-      iconURL: gem.url ?? undefined
-    });
+    .setFooter({ text: 'Gem Hub • Gems have no cash value', iconURL: gem.url ?? undefined });
 
 const quiet = { parse: [] };
 
 const NO_REWARD = new Set(
-  [
-    'GIVEAWAY_CHANNEL_ID',
-    'LEADERBOARD_CHANNEL_ID',
-    'INVITE_REWARDS_CHANNEL_ID',
-    'ANNOUNCEMENTS_CHANNEL_ID'
-  ]
+  ['GIVEAWAY_CHANNEL_ID', 'LEADERBOARD_CHANNEL_ID', 'INVITE_REWARDS_CHANNEL_ID', 'ANNOUNCEMENTS_CHANNEL_ID']
     .map(env)
     .filter(Boolean)
 );
 
-const ONLY_IN = {
-  daily: env('DAILY_CHANNEL_ID'),
-  balance: env('BALANCE_CHANNEL_ID')
-};
+const ONLY_IN = { daily: env('DAILY_CHANNEL_ID'), balance: env('BALANCE_CHANNEL_ID') };
 
 async function loadGem(application) {
-  const image = fs.readFileSync(
-    path.join(__dirname, 'gem.png')
-  );
-
-  const name = `gem_${crypto
-    .createHash('sha1')
-    .update(image)
-    .digest('hex')
-    .slice(0, 8)}`;
-
+  const image = fs.readFileSync(path.join(__dirname, 'gem.png'));
+  const name = `gem_${crypto.createHash('sha1').update(image).digest('hex').slice(0, 8)}`;
   const emojis = await application.emojis.fetch();
-
   const emoji = emojis.find(item => item.name === name)
-    || await application.emojis.create({
-      attachment: image,
-      name
-    });
+    || await application.emojis.create({ attachment: image, name });
 
   gem.text = `<:${name}:${emoji.id}>`;
   gem.id = emoji.id;
-  gem.url = emoji.imageURL({
-    extension: 'png',
-    size: 128
-  });
-
+  gem.url = emoji.imageURL({ extension: 'png', size: 128 });
   console.log('Custom gem emoji loaded.');
 }
 
 function leaderboard() {
   const rows = store.top().map((member, index) => {
-    const place = ['🥇', '🥈', '🥉'][index]
-      || `**${index + 1}.**`;
-
+    const place = ['🥇', '🥈', '🥉'][index] || `**${index + 1}.**`;
     return `${place} ${ranks.badge(member.balance)} <@${member.id}>: ${fmt(member.balance)}`;
   });
-
-  return embed(
-    '🏆 Richest Members',
-    rows.join('\n') || 'Nobody has gems yet.'
-  );
+  return embed('🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.');
 }
 
 async function startLeaderboard(client) {
@@ -137,16 +86,9 @@ async function startLeaderboard(client) {
         throw new Error('Leaderboard channel is invalid.');
       }
 
-      const payload = {
-        embeds: [leaderboard().setTimestamp()],
-        allowedMentions: quiet
-      };
-
+      const payload = { embeds: [leaderboard().setTimestamp()], allowedMentions: quiet };
       const saved = store.getMeta('board');
-
-      const old = saved
-        ? await channel.messages.fetch(saved).catch(() => null)
-        : null;
+      const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
 
       if (old) {
         await old.edit(payload);
@@ -166,10 +108,7 @@ async function startLeaderboard(client) {
 }
 
 const vanish = interaction => {
-  setTimeout(
-    () => interaction.deleteReply().catch(() => null),
-    60_000
-  ).unref();
+  setTimeout(() => interaction.deleteReply().catch(() => null), 60_000).unref();
 };
 
 async function reply(interaction, title, description, isPrivate = true) {
@@ -183,36 +122,21 @@ async function reply(interaction, title, description, isPrivate = true) {
 }
 
 function parseAmount(input) {
-  const match = /^(\d+(?:\.\d+)?)([kmbt])?$/i.exec(
-    input.trim().replaceAll(',', '')
-  );
-
-  const scale = {
-    k: 1e3,
-    m: 1e6,
-    b: 1e9,
-    t: 1e12
-  };
-
-  const value = match
-    ? Number(match[1]) *
-      (match[2] ? scale[match[2].toLowerCase()] : 1)
-    : NaN;
-
+  const match = /^(\d+(?:\.\d+)?)([kmbt])?$/i.exec(input.trim().replaceAll(',', ''));
+  const scale = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
+  const value = match ? Number(match[1]) * (match[2] ? scale[match[2].toLowerCase()] : 1) : NaN;
   const rounded = Math.round(value);
 
-  if (
-    !Number.isSafeInteger(rounded) ||
-    rounded <= 0 ||
-    Math.abs(value - rounded) > 1e-6
-  ) {
-    throw new GemError(
-      'Enter a positive whole number, such as `500`, `1k`, `10m`, or `1b`.'
-    );
+  if (!Number.isSafeInteger(rounded) || rounded <= 0 || Math.abs(value - rounded) > 1e-6) {
+    throw new GemError('Enter a positive whole number, such as `500`, `1k`, `10m`, or `1b`.');
   }
 
   return rounded;
 }
+
+// GAMES
+const games = require('./games')({ embed, fmt, parseAmount, gem });
+const GAME_BUTTON = /^(new|make|tile|cash):/;
 
 const amountOption = (option, description) =>
   option
@@ -225,66 +149,36 @@ const adminCommand = (name, description) =>
   new SlashCommandBuilder()
     .setName(name)
     .setDescription(description)
-    .setDefaultMemberPermissions(
-      PermissionFlagsBits.Administrator
-    );
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
 
 const commands = [
   new SlashCommandBuilder()
     .setName('balance')
     .setDescription('Show a gem balance')
-    .addUserOption(option =>
-      option
-        .setName('member')
-        .setDescription('Another member')
-    ),
+    .addUserOption(option => option.setName('member').setDescription('Another member')),
 
-  new SlashCommandBuilder()
-    .setName('daily')
-    .setDescription('Collect your daily gems'),
+  new SlashCommandBuilder().setName('daily').setDescription('Collect your daily gems'),
 
   new SlashCommandBuilder()
     .setName('tip')
     .setDescription('Send gems to a member')
-    .addUserOption(option =>
-      option
-        .setName('member')
-        .setDescription('Who to tip')
-        .setRequired(true)
-    )
+    .addUserOption(option => option.setName('member').setDescription('Who to tip').setRequired(true))
     .addStringOption(option => amountOption(option)),
 
-  new SlashCommandBuilder()
-    .setName('leaderboard')
-    .setDescription('Show the richest members'),
+  new SlashCommandBuilder().setName('leaderboard').setDescription('Show the richest members'),
 
   adminCommand('give', 'Admin: start a gem giveaway')
-    .addStringOption(option =>
-      amountOption(option, 'Gems each winner gets')
-    )
+    .addStringOption(option => amountOption(option, 'Gems each winner gets'))
     .addIntegerOption(option =>
-      option
-        .setName('winners')
-        .setDescription('How many can claim')
-        .setMinValue(1)
-        .setMaxValue(100)
+      option.setName('winners').setDescription('How many can claim').setMinValue(1).setMaxValue(100)
     ),
 
   adminCommand('addgems', 'Admin: add or remove gems')
-    .addUserOption(option =>
-      option
-        .setName('member')
-        .setDescription('Member to adjust')
-        .setRequired(true)
-    )
-    .addStringOption(option =>
-      amountOption(option, 'Example: 10k or -10k to remove')
-    ),
+    .addUserOption(option => option.setName('member').setDescription('Member to adjust').setRequired(true))
+    .addStringOption(option => amountOption(option, 'Example: 10k or -10k to remove')),
 
   ...customGiveaways.commands
-].map(command =>
-  command.setDMPermission(false).toJSON()
-);
+].map(command => command.setDMPermission(false).toJSON());
 
 // INVITE TRACKING
 
@@ -295,10 +189,7 @@ async function refreshInvites(guild) {
   const snapshot = new Map();
 
   for (const invite of invites.values()) {
-    snapshot.set(invite.code, {
-      uses: invite.uses ?? 0,
-      inviter: invite.inviter?.id ?? null
-    });
+    snapshot.set(invite.code, { uses: invite.uses ?? 0, inviter: invite.inviter?.id ?? null });
   }
 
   inviteCache.set(guild.id, snapshot);
@@ -312,10 +203,7 @@ async function initializeInvites(client) {
     await refreshInvites(guild);
     console.log('Invite tracking initialized.');
   } catch (error) {
-    console.error(
-      'Could not load server invites. Check Manage Server permission:',
-      error.message
-    );
+    console.error('Could not load server invites. Check Manage Server permission:', error.message);
   }
 }
 
@@ -325,7 +213,6 @@ async function findUsedInvite(member) {
 
   try {
     const current = await guild.invites.fetch();
-
     const used = [...current.values()].filter(invite => {
       const oldUses = previous.get(invite.code)?.uses ?? 0;
       return (invite.uses ?? 0) > oldUses;
@@ -334,7 +221,6 @@ async function findUsedInvite(member) {
     await refreshInvites(guild);
 
     if (used.length !== 1) return null;
-
     return used[0];
   } catch (error) {
     console.error('Invite lookup failed:', error.message);
@@ -371,17 +257,12 @@ async function startInvitePanel(client) {
           'Press the button below to check your successful joins and total gems earned.'
         )
       ],
-      components: [
-        new ActionRowBuilder().addComponents(button)
-      ],
+      components: [new ActionRowBuilder().addComponents(button)],
       allowedMentions: quiet
     };
 
     const saved = store.getMeta('invite_panel');
-
-    const old = saved
-      ? await channel.messages.fetch(saved).catch(() => null)
-      : null;
+    const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
 
     if (old) {
       await old.edit(payload);
@@ -414,65 +295,31 @@ async function handleCommand(interaction) {
   const name = interaction.commandName;
 
   if (name === 'giveaway' || name === 'rewardbalance') {
-    return customGiveaways.handleCommand(interaction, {
-      embed,
-      fmt
-    });
+    return customGiveaways.handleCommand(interaction, { embed, fmt });
   }
 
-  if (
-    ONLY_IN[name] &&
-    interaction.channelId !== ONLY_IN[name]
-  ) {
-    throw new GemError(
-      `Use /${name} in <#${ONLY_IN[name]}>.`
-    );
+  if (ONLY_IN[name] && interaction.channelId !== ONLY_IN[name]) {
+    throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);
   }
 
-  if (
-    ['give', 'addgems'].includes(name) &&
-    !interaction.memberPermissions?.has(
-      PermissionFlagsBits.Administrator
-    )
-  ) {
+  if (['give', 'addgems'].includes(name) && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
     throw new GemError('Only administrators can use this command.');
   }
 
   if (name === 'balance') {
-    const target =
-      interaction.options.getUser('member') || interaction.user;
-
-    if (target.bot) {
-      throw new GemError('Bots do not have gem balances.');
-    }
+    const target = interaction.options.getUser('member') || interaction.user;
+    if (target.bot) throw new GemError('Bots do not have gem balances.');
 
     const balance = store.user(target.id).balance;
-
-    return reply(
-      interaction,
-      '💎 Gem Balance',
-      `<@${target.id}> has ${fmt(balance)}\nRank: ${ranks.label(balance)}`
-    );
+    return reply(interaction, '💎 Gem Balance', `<@${target.id}> has ${fmt(balance)}\nRank: ${ranks.label(balance)}`);
   }
 
   if (name === 'daily') {
-    const result = store.timedReward(
-      'last_daily',
-      interaction.user.id,
-      DAILY_REWARD,
-      DAY
-    );
+    const result = store.timedReward('last_daily', interaction.user.id, DAILY_REWARD, DAY);
 
     if (result.left) {
-      const timestamp = Math.ceil(
-        (Date.now() + result.left) / 1000
-      );
-
-      return reply(
-        interaction,
-        '⏳ Daily Reward',
-        `You can collect again <t:${timestamp}:R>.`
-      );
+      const timestamp = Math.ceil((Date.now() + result.left) / 1000);
+      return reply(interaction, '⏳ Daily Reward', `You can collect again <t:${timestamp}:R>.`);
     }
 
     await updateMemberRank(interaction.client, interaction.user.id);
@@ -487,28 +334,12 @@ async function handleCommand(interaction) {
   if (name === 'tip') {
     const target = interaction.options.getUser('member');
 
-    if (target.id === interaction.user.id) {
-      throw new GemError('You cannot tip yourself.');
-    }
+    if (target.id === interaction.user.id) throw new GemError('You cannot tip yourself.');
+    if (target.bot) throw new GemError('You cannot tip bots.');
+    if (!interaction.options.getMember('member')) throw new GemError('That person is not in this server.');
 
-    if (target.bot) {
-      throw new GemError('You cannot tip bots.');
-    }
-
-    if (!interaction.options.getMember('member')) {
-      throw new GemError('That person is not in this server.');
-    }
-
-    const amount = parseAmount(
-      interaction.options.getString('amount')
-    );
-
-    const left = store.tip(
-      interaction.id,
-      interaction.user.id,
-      target.id,
-      amount
-    );
+    const amount = parseAmount(interaction.options.getString('amount'));
+    const left = store.tip(interaction.id, interaction.user.id, target.id, amount);
 
     await updateMemberRank(interaction.client, interaction.user.id);
     await updateMemberRank(interaction.client, target.id);
@@ -522,25 +353,14 @@ async function handleCommand(interaction) {
   }
 
   if (name === 'leaderboard') {
-    return interaction.reply({
-      embeds: [leaderboard()],
-      allowedMentions: quiet
-    });
+    return interaction.reply({ embeds: [leaderboard()], allowedMentions: quiet });
   }
 
   if (name === 'give') {
-    const amount = parseAmount(
-      interaction.options.getString('amount')
-    );
+    const amount = parseAmount(interaction.options.getString('amount'));
+    const winners = interaction.options.getInteger('winners') ?? 1;
 
-    const winners =
-      interaction.options.getInteger('winners') ?? 1;
-
-    store.createGiveaway(
-      interaction.id,
-      amount,
-      winners
-    );
+    store.createGiveaway(interaction.id, amount, winners);
 
     const button = new ButtonBuilder()
       .setCustomId(`claim:${interaction.id}`)
@@ -549,34 +369,19 @@ async function handleCommand(interaction) {
       .setStyle(ButtonStyle.Success);
 
     return interaction.reply({
-      embeds: [
-        embed(
-          '🎉 Gem Giveaway',
-          `The first **${winners}** member(s) to press Claim receive ${fmt(amount)} each!`
-        )
-      ],
-      components: [
-        new ActionRowBuilder().addComponents(button)
-      ]
+      embeds: [embed('🎉 Gem Giveaway', `The first **${winners}** member(s) to press Claim receive ${fmt(amount)} each!`)],
+      components: [new ActionRowBuilder().addComponents(button)]
     });
   }
 
   if (name === 'addgems') {
     const target = interaction.options.getUser('member');
-
-    if (target.bot) {
-      throw new GemError('Bots cannot hold gems.');
-    }
+    if (target.bot) throw new GemError('Bots cannot hold gems.');
 
     const text = interaction.options.getString('amount').trim();
     const remove = text.startsWith('-');
     const amount = parseAmount(remove ? text.slice(1) : text);
-
-    const balance = store.adjust(
-      interaction.id,
-      target.id,
-      remove ? -amount : amount
-    );
+    const balance = store.adjust(interaction.id, target.id, remove ? -amount : amount);
 
     await updateMemberRank(interaction.client, target.id);
 
@@ -593,6 +398,10 @@ async function handleCommand(interaction) {
 async function handleComponent(interaction) {
   if (interaction.customId.startsWith('custom-giveaway:')) {
     return customGiveaways.handleButton(interaction);
+  }
+
+  if (GAME_BUTTON.test(interaction.customId)) {
+    return games.handle(interaction);
   }
 
   if (interaction.customId === 'invite_stats') {
@@ -622,8 +431,6 @@ async function handleComponent(interaction) {
     if (result.remaining === 0) {
       await interaction.message.edit({ components: [] });
     }
-
-    return;
   }
 }
 
@@ -644,20 +451,13 @@ client.on(Events.GuildMemberAdd, async member => {
   if (member.guild.id !== GUILD_ID || member.user.bot) return;
 
   let welcomeExtra = '';
-
   const usedInvite = await findUsedInvite(member);
 
   if (usedInvite?.inviter?.id) {
-    const result = store.rewardInvite(
-      usedInvite.inviter.id,
-      member.id,
-      INVITE_REWARD
-    );
+    const result = store.rewardInvite(usedInvite.inviter.id, member.id, INVITE_REWARD);
 
     if (result.awarded) {
-      welcomeExtra =
-        `\n\n🎉 Invited by <@${usedInvite.inviter.id}>! They earned ${fmt(INVITE_REWARD)}.`;
-
+      welcomeExtra = `\n\n🎉 Invited by <@${usedInvite.inviter.id}>! They earned ${fmt(INVITE_REWARD)}.`;
       await updateMemberRank(client, usedInvite.inviter.id);
     }
   }
@@ -683,10 +483,7 @@ client.on(Events.GuildMemberAdd, async member => {
               `Head into the server and get started!${welcomeExtra}`
             )
           ],
-          allowedMentions: {
-            users: [member.id],
-            parse: []
-          }
+          allowedMentions: { users: [member.id], parse: [] }
         });
       }
     }
@@ -701,25 +498,17 @@ client.on(Events.GuildMemberAdd, async member => {
 
 // INVITE CACHE UPDATES
 
-client.on(Events.InviteCreate, async invite => {
-  if (invite.guild?.id !== GUILD_ID) return;
+for (const event of [Events.InviteCreate, Events.InviteDelete]) {
+  client.on(event, async invite => {
+    if (invite.guild?.id !== GUILD_ID) return;
 
-  try {
-    await refreshInvites(invite.guild);
-  } catch (error) {
-    console.error('Invite cache update failed:', error.message);
-  }
-});
-
-client.on(Events.InviteDelete, async invite => {
-  if (invite.guild?.id !== GUILD_ID) return;
-
-  try {
-    await refreshInvites(invite.guild);
-  } catch (error) {
-    console.error('Invite cache update failed:', error.message);
-  }
-});
+    try {
+      await refreshInvites(invite.guild);
+    } catch (error) {
+      console.error('Invite cache update failed:', error.message);
+    }
+  });
+}
 
 // STARTUP
 
@@ -729,10 +518,7 @@ client.once(Events.ClientReady, async ready => {
   try {
     await loadGem(ready.application);
   } catch (error) {
-    console.error(
-      'Gem emoji failed. Check gem.png and application emoji permissions:',
-      error.message
-    );
+    console.error('Gem emoji failed. Check gem.png and application emoji permissions:', error.message);
   }
 
   try {
@@ -740,6 +526,14 @@ client.once(Events.ClientReady, async ready => {
     console.log('Slash commands registered.');
   } catch (error) {
     console.error('Command registration failed:', error.message);
+  }
+
+  try {
+    store.refundAll(); // return wagers from games interrupted by a restart
+    await games.postPanels(ready);
+    console.log('Game panels ready.');
+  } catch (error) {
+    console.error('Game error: panels failed, check the three game channel IDs.', error.message);
   }
 
   await initializeInvites(ready);
@@ -754,11 +548,7 @@ client.once(Events.ClientReady, async ready => {
   await startInvitePanel(ready);
 
   try {
-    const startGiveaways = require('./giveaway')({
-      embed,
-      fmt
-    });
-
+    const startGiveaways = require('./giveaway')({ embed, fmt });
     startGiveaways(ready);
   } catch (error) {
     console.error('Automatic giveaways failed:', error.message);
@@ -788,6 +578,8 @@ client.on(Events.InteractionCreate, async interaction => {
       await handleCommand(interaction);
     } else if (interaction.isButton()) {
       await handleComponent(interaction);
+    } else if (interaction.isModalSubmit() && GAME_BUTTON.test(interaction.customId)) {
+      await games.handle(interaction); // the wager box
     }
   } catch (error) {
     if (!(error instanceof GemError)) {
@@ -795,14 +587,7 @@ client.on(Events.InteractionCreate, async interaction => {
     }
 
     const message = {
-      embeds: [
-        embed(
-          '⚠️ Oops',
-          error instanceof GemError
-            ? error.message
-            : error.message || 'Something went wrong. Please try again.'
-        )
-      ],
+      embeds: [embed('⚠️ Oops', error.message || 'Something went wrong. Please try again.')],
       flags: MessageFlags.Ephemeral,
       allowedMentions: quiet
     };
@@ -824,47 +609,24 @@ client.on(Events.InteractionCreate, async interaction => {
 // CHAT REWARDS
 
 client.on(Events.MessageCreate, async message => {
-  if (
-    message.guildId !== GUILD_ID ||
-    message.author.bot ||
-    message.webhookId ||
-    message.system
-  ) {
-    return;
-  }
-
-  if (
-    NO_REWARD.has(message.channelId) ||
-    NO_REWARD.has(message.channel?.parentId)
-  ) {
-    return;
-  }
+  if (message.guildId !== GUILD_ID || message.author.bot || message.webhookId || message.system) return;
+  if (NO_REWARD.has(message.channelId) || NO_REWARD.has(message.channel?.parentId)) return;
 
   try {
-    const result = store.timedReward(
-      'last_chat',
-      message.author.id,
-      CHAT_REWARD,
-      CHAT_COOLDOWN
-    );
+    const result = store.timedReward('last_chat', message.author.id, CHAT_REWARD, CHAT_COOLDOWN);
 
     if (!result.left) {
       await ranks.apply(message.member);
     }
   } catch (error) {
     console.error('Chat reward error:', error.message);
-}
+  }
 });
 
-// ERROR HANDLING
+// ERROR HANDLING AND LOGIN
 
-client.on(Events.Error, error => {
-  console.error('Discord error:', error.message);
-});
-
-process.on('unhandledRejection', error => {
-  console.error('Unhandled error:', error);
-});
+client.on(Events.Error, error => console.error('Discord error:', error.message));
+process.on('unhandledRejection', error => console.error('Unhandled error:', error));
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {
@@ -874,17 +636,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
-// FADEHOST WEB PORT
-
-if (PORT) {
-  http.createServer((request, response) => {
-    response.end('Gem Bot is running.');
-  }).listen(PORT);
-}
-
-// DISCORD LOGIN
+// Some hosts require an open web port.
+if (PORT) http.createServer((req, res) => res.end('Gem Bot is running')).listen(PORT);
 
 client.login(DISCORD_TOKEN).catch(error => {
-  console.error('Login failed:', error);
+  console.error('Login failed. Check DISCORD_TOKEN.', error.message);
   process.exit(1);
 });
