@@ -1,123 +1,95 @@
-// Rank roles from gem balances, and gem rewards for inviting people.
-const { Events } = require('discord.js');
+Ranks · JS
+// Balance ranks: roles, gradient colors and badge emojis.
 const store = require('./database');
-
-// ===== EDIT THIS =====
-// name = role name and server emoji name (spaces, _ and capitals don't matter), min = gems needed
+const badges = require('./badges');
+ 
+// [key, name, gems needed, gradient start, gradient end]. Change the amounts here if you like.
 const RANKS = [
-  { name: 'Gem Member', emoji: 'Member', min: 0, color: 0xa9b4c2 },
-  { name: 'Pro', min: 100e6, color: 0x2f9bff },
-  { name: 'Elite', min: 200e6, color: 0xb04cf0 },
-  { name: 'Legend', min: 500e6, color: 0xffaa2b },
-  { name: 'Master', min: 1e9, color: 0xec2a86 },
-  { name: 'Mythic', min: 2.5e9, color: 0x2fc995 },
-  { name: 'Divine', min: 5e9, color: 0xecc84e },
-  { name: 'Celestial', min: 10e9, color: 0x40a8ff },
-  { name: 'Cosmic', min: 25e9, color: 0xa978ff },
-  { name: 'Eternal', min: 50e9, color: 0x00b8ab },
-  { name: 'Immortal', min: 100e9, color: 0xff6a1f },
-  { name: 'Titan', min: 250e9, color: 0xa8bfd8 },
-  { name: 'Overlord', min: 500e9, color: 0xe0309c },
-  { name: 'Gem God', min: 1e12, color: 0x9a80e0 },
-];
-const INVITE_REWARD = 75e6;
-const MIN_ACCOUNT_AGE_DAYS = 7; // stops brand new alt accounts paying out; 0 turns it off
-// =====================
-
-// 'Gem God', 'gem_god' and 'GemGod' all count as the same name
-const clean = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
-const same = (a, b) => clean(a) === clean(b);
-const rankFor = (gems) => [...RANKS].sort((a, b) => b.min - a.min).find((r) => gems >= r.min);
-const balanceOf = (id) => store.db.prepare('SELECT balance FROM users WHERE id = ?').get(id)?.balance ?? 0;
-
-let guild;
-// The rank emoji to show next to someone ('' if they have no rank).
-function badge(id) {
-  const rank = rankFor(balanceOf(id));
-  const emoji = rank && guild?.emojis.cache.find((e) => same(e.name, rank.emoji ?? rank.name));
-  return emoji ? `${emoji} ` : '';
-}
-
-async function syncRank(member) {
-  if (member.user.bot) return;
-  const target = rankFor(balanceOf(member.id));
-  for (const rank of RANKS) {
-    const role = member.guild.roles.cache.find((r) => same(r.name, rank.name));
-    if (!role) continue;
-    const has = member.roles.cache.has(role.id);
-    if (rank === target && !has) await member.roles.add(role);
-    if (rank !== target && has) await member.roles.remove(role);
-  }
-}
-const trySync = (member) => syncRank(member).catch((error) => console.error('Rank role error:', error.message));
-
-// ----- Invite tracking -----
-let invites = null; // code -> { uses, max, inviter }
-const snapshot = async () =>
-  new Map((await guild.invites.fetch()).map((i) => [i.code, { uses: i.uses, max: i.maxUses, inviter: i.inviterId }]));
-
-async function findInviter() {
-  const now = await snapshot();
-  const before = invites;
-  if (!before) { invites = now; return null; }
-  let used = [...now].filter(([code, i]) => i.uses > (before.get(code)?.uses ?? 0)).map(([code]) => code);
-  // A limited invite disappears from Discord on its last use
-  if (!used.length) used = [...before].filter(([code, i]) => !now.has(code) && i.max && i.uses === i.max - 1).map(([code]) => code);
-  if (used.length !== 1) { invites = now; return null; } // can't tell who invited, so nobody is paid
-  const [code] = used;
-  const old = before.get(code);
-  const inviter = (now.get(code) ?? old).inviter;
-  // Count one use per join, so people joining at the same moment are all counted
-  if (now.has(code)) before.set(code, { ...now.get(code), uses: (old?.uses ?? 0) + 1 });
-  else before.delete(code);
-  return inviter;
-}
-
-async function joined(member, fmt) {
-  const inviterId = await findInviter();
-  await trySync(member); // rejoiners get their rank back
-  if (!inviterId || member.user.bot || inviterId === member.id) return;
-  if (Date.now() - member.user.createdTimestamp < MIN_ACCOUNT_AGE_DAYS * 86_400_000) return;
-  try {
-    // Keyed by the new member, so leaving and rejoining never pays twice
-    store.adjust(`invite:${member.id}`, inviterId, INVITE_REWARD);
-  } catch (error) {
-    if (error instanceof store.GemError) return;
-    throw error;
-  }
-  const inviter = await guild.members.fetch(inviterId).catch(() => null);
-  if (inviter) await trySync(inviter);
-  await guild.systemChannel?.send({ content: `<@${inviterId}> got ${fmt(INVITE_REWARD)} for inviting <@${member.id}>!`, allowedMentions: { users: [inviterId] } });
-}
-
-async function start(client, fmt) {
-  guild = await client.guilds.fetch(process.env.GUILD_ID);
-  invites = await snapshot().catch((error) => { console.error('Invite tracking needs the Manage Server permission:', error.message); return null; });
-
-  client.on(Events.InviteCreate, (i) => {
-    if (i.guild.id === guild.id) invites?.set(i.code, { uses: i.uses ?? 0, max: i.maxUses, inviter: i.inviterId });
-  });
-  let queue = Promise.resolve(); // handle joins one at a time
-  client.on(Events.GuildMemberAdd, (member) => {
-    if (member.guild.id !== guild.id) return;
-    queue = queue.then(() => joined(member, fmt)).catch((error) => console.error('Invite reward error:', error.message));
-  });
-
-  // Balances change from games, tips and chat, so re-check everyone's rank every 30 seconds
-  await guild.members.fetch();
-  // Makes any rank role that doesn't exist yet
+  ['member', 'Gem Member', 0, 0x9aa4b2, 0xe2e8f0],
+  ['pro', 'Pro', 100e6, 0x2f6bff, 0x35e0ff],
+  ['elite', 'Elite', 200e6, 0x8b3dff, 0xff63d8],
+  ['legend', 'Legend', 500e6, 0xff7a18, 0xffe14d],
+  ['master', 'Master', 1e9, 0xe0123f, 0xff4fd8],
+  ['mythic', 'Mythic', 2.5e9, 0x00a870, 0x7dffcf],
+  ['divine', 'Divine', 5e9, 0xe0a100, 0xfff3a6],
+  ['celestial', 'Celestial', 10e9, 0x4d6bff, 0x35e0ff],
+  ['cosmic', 'Cosmic', 25e9, 0x8f5bff, 0xe0aaff],
+  ['eternal', 'Eternal', 50e9, 0x006d77, 0x00f5d4],
+  ['immortal', 'Immortal', 100e9, 0xff3b3b, 0xff9500],
+  ['titan', 'Titan', 250e9, 0x7b93b5, 0xd6ecff],
+  ['overlord', 'Overlord', 500e9, 0xff1744, 0xb14cff],
+  ['gemgod', 'Gem God', 1e12, 0xff2bd6, 0x2bffef],
+].map(([key, name, from, start, end]) => ({ key, name, from, colors: [start, end], fallback: '💠' }));
+const emojis = {};
+const roles = {};
+ 
+const rankOf = (balance) => RANKS.findLast((r) => balance >= r.from);
+const badge = (balance) => emojis[rankOf(balance).key] ?? rankOf(balance).fallback;
+const label = (balance) => `${badge(balance)} ${rankOf(balance).name}`;
+const image = (rank) => Buffer.from(badges[rank.key], 'base64');
+ 
+async function setup(guild) {
   await guild.roles.fetch();
-  for (const rank of [...RANKS].reverse()) {
-    if (guild.roles.cache.find((r) => same(r.name, rank.name))) continue;
-    await guild.roles.create({ name: rank.name, colors: { primaryColor: rank.color } })
-      .catch((error) => console.error(`Could not create the ${rank.name} role:`, error.message));
+  await guild.emojis.fetch();
+  const gradient = guild.features.includes('ENHANCED_ROLE_COLORS');
+  const icons = guild.features.includes('ROLE_ICONS');
+  for (const rank of RANKS) {
+    try {
+      const name = `rank_${rank.key}`;
+      const emoji = guild.emojis.cache.find((e) => e.name === name)
+        ?? await guild.emojis.create({ attachment: image(rank), name });
+      emojis[rank.key] = `<:${name}:${emoji.id}>`;
+    } catch (error) {
+      console.error(`Rank emoji ${rank.name} failed (needs Create Expressions permission):`, error.message);
+    }
+    try {
+      const style = {
+        colors: gradient ? { primaryColor: rank.colors[0], secondaryColor: rank.colors[1] } : { primaryColor: rank.colors[0] },
+        ...(icons ? { icon: image(rank) } : {}),
+      };
+      let role = guild.roles.cache.find((r) => r.name === rank.name);
+      if (!role) role = await guild.roles.create({ name: rank.name, ...style, permissions: [] });
+      else if (role.editable) await role.edit(style);
+      roles[rank.key] = role;
+    } catch (error) {
+      console.error(`Rank role ${rank.name} failed (needs Manage Roles permission):`, error.message);
+    }
   }
-  const refresh = async () => {
-    for (const member of guild.members.cache.values()) await trySync(member);
-    setTimeout(refresh, 30_000);
-  };
-  refresh();
-  console.log('Ranks and invite rewards running.');
 }
-
-module.exports = { start, badge };
+ 
+// Gives one member the role that matches their balance and removes the other rank roles.
+async function apply(member) {
+  if (member.user.bot) return;
+  const rank = rankOf(store.user(member.id).balance);
+  const wanted = roles[rank.key];
+  if (!wanted) return;
+  const old = Object.values(roles).filter((r) => r.id !== wanted.id && member.roles.cache.has(r.id));
+  if (old.length) await member.roles.remove(old);
+  if (!member.roles.cache.has(wanted.id)) await member.roles.add(wanted);
+  store.setMeta(`rank:${member.id}`, rank.key);
+}
+ 
+// Every 30 seconds, updates anyone whose balance moved them to a new rank.
+async function start(client) {
+  const guild = await client.guilds.fetch(process.env.GUILD_ID);
+  await setup(guild);
+  const sync = async () => {
+    const changed = store.db.prepare('SELECT id, balance FROM users').all()
+      .filter((u) => store.getMeta(`rank:${u.id}`) !== rankOf(u.balance).key)
+      .slice(0, 20);
+    for (const { id, balance } of changed) {
+      try {
+        await apply(await guild.members.fetch({ user: id, force: true }));
+      } catch (error) {
+        if (error.code === 10007) store.setMeta(`rank:${id}`, rankOf(balance).key); // left the server
+        else console.error('Rank update failed. Is the Gem Bot role above the rank roles?', error.message);
+      }
+    }
+    setTimeout(sync, 30_000);
+  };
+  await sync();
+  console.log('Ranks running.');
+}
+ 
+module.exports = { RANKS, rankOf, badge, label, start, apply };
+ 
