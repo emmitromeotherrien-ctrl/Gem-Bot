@@ -32,7 +32,6 @@ if (!DISCORD_TOKEN || !GUILD_ID) {
   process.exit(1);
 }
 
-// Reward settings
 const CHAT_REWARD = 200_000;
 const CHAT_COOLDOWN = 5_000;
 const DAILY_REWARD = 10_000_000;
@@ -285,12 +284,12 @@ const commands = [
   command.setDMPermission(false).toJSON()
 );
 
-// Invite tracking cache
+// INVITE TRACKING
+
 const inviteCache = new Map();
 
 async function refreshInvites(guild) {
   const invites = await guild.invites.fetch();
-
   const snapshot = new Map();
 
   for (const invite of invites.values()) {
@@ -332,7 +331,6 @@ async function findUsedInvite(member) {
 
     await refreshInvites(guild);
 
-    // If multiple invites changed at once, attribution may be ambiguous.
     if (used.length !== 1) return null;
 
     return used[0];
@@ -407,6 +405,8 @@ async function updateMemberRank(client, userId) {
     }
   }
 }
+
+// COMMANDS
 
 async function handleCommand(interaction) {
   const name = interaction.commandName;
@@ -579,6 +579,8 @@ async function handleCommand(interaction) {
   }
 }
 
+// BUTTONS
+
 async function handleComponent(interaction) {
   if (interaction.customId === 'invite_stats') {
     const stats = store.inviteStats(interaction.user.id);
@@ -612,6 +614,8 @@ async function handleComponent(interaction) {
   }
 }
 
+// BOT CLIENT
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -621,7 +625,8 @@ const client = new Client({
   ]
 });
 
-// Welcome new members and award tracked invites.
+// WELCOME MESSAGES AND INVITE REWARDS
+
 client.on(Events.GuildMemberAdd, async member => {
   if (member.guild.id !== GUILD_ID || member.user.bot) return;
 
@@ -681,7 +686,8 @@ client.on(Events.GuildMemberAdd, async member => {
   });
 });
 
-// Keep invite cache current when invites are created or deleted.
+// INVITE CACHE UPDATES
+
 client.on(Events.InviteCreate, async invite => {
   if (invite.guild?.id !== GUILD_ID) return;
 
@@ -701,6 +707,8 @@ client.on(Events.InviteDelete, async invite => {
     console.error('Invite cache update failed:', error.message);
   }
 });
+
+// STARTUP
 
 client.once(Events.ClientReady, async ready => {
   console.log(`Logged in as ${ready.user.tag}`);
@@ -751,6 +759,8 @@ client.once(Events.ClientReady, async ready => {
   }
 });
 
+// INTERACTIONS
+
 client.on(Events.InteractionCreate, async interaction => {
   if (interaction.guildId !== GUILD_ID) return;
 
@@ -792,7 +802,8 @@ client.on(Events.InteractionCreate, async interaction => {
   }
 });
 
-// Chat rewards.
+// CHAT REWARDS
+
 client.on(Events.MessageCreate, async message => {
   if (
     message.guildId !== GUILD_ID ||
@@ -826,6 +837,8 @@ client.on(Events.MessageCreate, async message => {
   }
 });
 
+// ERROR HANDLING
+
 client.on(Events.Error, error => {
   console.error('Discord error:', error.message);
 });
@@ -842,6 +855,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
+// FADEHOST WEB PORT
+
 if (PORT) {
   http.createServer((request, response) => {
-    response.end('Gem 
+    response.end('Gem Bot is running.');
+  }).listen(PORT);
+}
