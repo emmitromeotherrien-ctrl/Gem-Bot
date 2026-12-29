@@ -4,7 +4,46 @@ const store = require('./database');
 const { diceGif, coinGif } = require('./art');
 const { GemError } = store;
 
-const MAX_WAGER = 1e9;
+// Wager handling, for a database.js that does not have it. Wagers are held until a game ends.
+if (typeof store.stake !== 'function') {
+  const { db } = store;
+  db.exec('CREATE TABLE IF NOT EXISTS wagers (game TEXT NOT NULL, user TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY (game, user))');
+  const together = (work) => { // all the changes happen, or none of them
+    db.exec('SAVEPOINT wager');
+    try {
+      const result = work();
+      db.exec('RELEASE wager');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK TO wager');
+      db.exec('RELEASE wager');
+      throw error;
+    }
+  };
+  const credit = (key, id, amount) => {
+    const safe = Math.min(amount, Number.MAX_SAFE_INTEGER - store.user(id).balance);
+    if (safe > 0) store.adjust(key, id, safe);
+  };
+
+  store.stake = (game, id, amount) => together(() => {
+    if (store.user(id).balance < amount) throw new GemError('Not enough gems for that.');
+    store.adjust(`stake:${game}:${id}`, id, -amount);
+    db.prepare('INSERT INTO wagers VALUES (?, ?, ?)').run(game, id, amount);
+  });
+  store.settle = (game, winner, payout) => together(() => {
+    if (!db.prepare('DELETE FROM wagers WHERE game = ?').run(game).changes) throw new GemError('This game already ended.');
+    credit(`settle:${game}`, winner, payout);
+    return store.user(winner).balance;
+  });
+  store.refund = (game) => together(() => {
+    for (const w of db.prepare('SELECT * FROM wagers WHERE game = ?').all(game)) credit(`refund:${game}:${w.user}`, w.user, w.amount);
+    db.prepare('DELETE FROM wagers WHERE game = ?').run(game);
+  });
+  store.refundAll = () => {
+    for (const { game } of db.prepare('SELECT DISTINCT game FROM wagers').all()) store.refund(game);
+  };
+}
+
 const PAYS = { dice: 1.4, flip: 1.95 };
 const TIMEOUT = 10 * 60_000;
 const COLORS = [['Red', '🟥'], ['Blue', '🟦'], ['Green', '🟩'], ['Yellow', '🟨']];
@@ -101,15 +140,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
   }
 
   function form(i, type, side = '') {
-    const input = (id, label, hint) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12));
-    const rows = [input('wager', 'Wager', '100, 1k, 1m')];
+    const input = (id, label, hint) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(24));
+    const rows = [input('wager', 'Wager', '100, 1k, 1m, 1b, 1t')];
     if (type === 'mines') rows.push(input('mines', 'Number of mines (1 to 19)', '3'));
     return i.showModal(new ModalBuilder().setCustomId(`make:${type}:${side}`).setTitle('Set your wager').addComponents(...rows));
   }
 
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
-    if (wager > MAX_WAGER) throw new GemError('The maximum wager is 1b.');
     if (type !== 'mines') return instant(i, type, side, wager);
     if ([...active.values()].some((g) => g.owner === i.user.id)) throw new GemError('Finish your current Mines game first.');
     const count = Number(i.fields.getTextInputValue('mines').trim());
