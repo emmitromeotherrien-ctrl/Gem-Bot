@@ -13,9 +13,11 @@ for (const name of ['DISCORD_TOKEN', 'GUILD_ID', 'DICE_CHANNEL_ID', 'COINFLIP_CH
 }
 
 // Settings you can change
-const CHAT_REWARD = 2;
-const CHAT_COOLDOWN = 60_000;
-const DAILY_REWARD = 500;
+const CHAT_REWARD = 100_000;
+const CHAT_COOLDOWN = 5_000; // set to 0 to pay every single message
+const WHEEL = [ // [prize, chances out of 1000]
+  [1e6, 500], [2e6, 250], [5e6, 130], [10e6, 70], [25e6, 35], [50e6, 12], [100e6, 3],
+];
 const DAY = 86_400_000;
 const fmt = (n) => `💎 **${n.toLocaleString('en-US')}**`;
 const embed = (title, text) => new EmbedBuilder().setColor(0x7b2cbf).setTitle(title).setDescription(text).setFooter({ text: 'Gem Hub • Gems have no cash value' });
@@ -56,6 +58,7 @@ const commands = [
 ].map((c) => c.setDMPermission(false).toJSON());
 
 const games = require('./games')({ embed, fmt, parseAmount });
+const startGiveaways = require('./giveaway')({ embed, fmt });
 
 async function handleCommand(i) {
   const name = i.commandName;
@@ -70,9 +73,16 @@ async function handleCommand(i) {
   }
 
   if (name === 'daily') {
-    const result = store.timedReward('last_daily', i.user.id, DAILY_REWARD, DAY);
-    if (result.left) return reply(i, '⏳ Daily Reward', `Come back ${wait(result.left)}.`);
-    return reply(i, '🎁 Daily Reward', `You collected ${fmt(DAILY_REWARD)}\nBalance: ${fmt(result.balance)}`);
+    let roll = crypto.randomInt(1000);
+    const prize = WHEEL.find(([, chance]) => (roll -= chance) < 0)[0];
+    const result = store.timedReward('last_daily', i.user.id, prize, DAY);
+    if (result.left) return reply(i, '⏳ Daily Wheel', `Come back ${wait(result.left)}.`);
+    await reply(i, '🎡 Spinning...', `➡️ ${fmt(WHEEL[0][0])}`);
+    for (let f = 1; f <= 5; f++) {
+      await new Promise((done) => setTimeout(done, 600));
+      await i.editReply({ embeds: [embed('🎡 Spinning...', `➡️ ${fmt(WHEEL[crypto.randomInt(WHEEL.length)][0])}`)] });
+    }
+    return i.editReply({ embeds: [embed('🎉 Daily Wheel', `The wheel landed on ${fmt(prize)}\nBalance: ${fmt(result.balance)}`)] });
   }
 
   if (name === 'tip') {
@@ -143,6 +153,7 @@ client.once(Events.ClientReady, async (ready) => {
   } catch (error) {
     console.error('Game panels failed. Check the three channel IDs and permissions.', error.message);
   }
+  startGiveaways(ready);
 });
 
 client.on(Events.InteractionCreate, async (i) => {
