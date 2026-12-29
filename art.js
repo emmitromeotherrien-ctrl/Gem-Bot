@@ -1,93 +1,97 @@
-// Draws the 3D coin and dice as animated GIFs. No extra packages needed.
-const BG = 0, EDGE = 1, DARK = 2, GOLD = 3; // gold uses 3-5, die colors use 6-17
-const PALETTE = [
-  '2b1b45', '15101f', '3a2a05', 'a87408', 'd99a12', 'ffc933',
-  '8f1d2c', 'c92a3e', 'ff4d63', '174a9c', '2167d1', '4a90ff',
-  '17712f', '1f9e42', '3ddc68', '9c7d0a', 'd4aa0e', 'ffd93b',
-];
-const rx = (a) => ([x, y, z]) => [x, y * Math.cos(a) - z * Math.sin(a), y * Math.sin(a) + z * Math.cos(a)];
-const ry = (a) => ([x, y, z]) => [x * Math.cos(a) + z * Math.sin(a), y, -x * Math.sin(a) + z * Math.cos(a)];
-const chain = (...fs) => (p) => fs.reduceRight((q, f) => f(q), p);
+// Builds the animated dice and coin GIFs from the 3D sprites in sprites.bin.
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
 
-function fill(c, points, color) {
-  const ys = points.map((p) => p[1]);
-  for (let y = Math.max(0, Math.floor(Math.min(...ys))); y <= Math.min(c.h - 1, Math.ceil(Math.max(...ys))); y++) {
-    const xs = [];
-    points.forEach(([x1, y1], n) => {
-      const [x2, y2] = points[(n + 1) % points.length];
-      if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) xs.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1));
-    });
-    xs.sort((a, b) => a - b);
-    for (let n = 0; n + 1 < xs.length; n += 2) {
-      for (let x = Math.max(0, Math.round(xs[n])); x < Math.min(c.w, Math.round(xs[n + 1])); x++) c.px[y * c.w + x] = color;
+const W = 480, H = 270, CLEAR = 256, END = 257, SAME = 255;
+const raw = zlib.gunzipSync(fs.readFileSync(path.join(__dirname, 'sprites.bin')));
+const headLength = raw.readUInt32LE(0);
+const head = JSON.parse(raw.subarray(4, 4 + headLength).toString());
+const sprite = (name) => {
+  const [offset, w, h] = head[name];
+  return { w, h, data: raw.subarray(4 + headLength + offset, 4 + headLength + offset + w * h * 4) };
+};
+const palette = sprite('palette').data;
+const lookup = new Int16Array(32768).fill(-1);
+function nearest(r, g, b) {
+  const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+  if (lookup[key] >= 0) return lookup[key];
+  let best = 0, score = Infinity;
+  for (let n = 0; n < 255; n++) {
+    const d = (palette[n * 4] - r) ** 2 + (palette[n * 4 + 1] - g) ** 2 + (palette[n * 4 + 2] - b) ** 2;
+    if (d < score) { best = n; score = d; }
+  }
+  return (lookup[key] = best);
+}
+
+function paste(canvas, name, cx, cy) {
+  const s = sprite(name);
+  const left = Math.round(cx - s.w / 2), top = Math.round(cy - s.h / 2);
+  for (let y = Math.max(0, -top); y < s.h && top + y < H; y++) {
+    for (let x = Math.max(0, -left); x < s.w && left + x < W; x++) {
+      const from = (y * s.w + x) * 4, alpha = s.data[from + 3];
+      if (!alpha) continue;
+      const to = ((top + y) * W + left + x) * 4;
+      for (let k = 0; k < 3; k++) canvas[to + k] += ((s.data[from + k] - canvas[to + k]) * alpha) / 255;
     }
   }
 }
 
-const shade = (normal) => (normal[2] > 0.85 ? 2 : normal[1] > 0.3 || normal[2] > 0.45 ? 1 : 0);
-const FACES = [ // normal, then two directions along the face
-  [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
-  [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
-];
-const TO_FRONT = [(p) => p, ry(-Math.PI / 2), ry(Math.PI), ry(Math.PI / 2), rx(Math.PI / 2), rx(-Math.PI / 2)];
-const FACE_COLOR = [0, 1, 2, 3, 0, 1];
-
-function die(c, cx, cy, size, turn) {
-  const screen = (p) => [cx + p[0] * size, cy - p[1] * size];
-  FACES.forEach(([n, u, v], f) => {
-    const normal = turn(n);
-    if (normal[2] <= 0.01) return;
-    const quad = (s) => [[-s, -s], [s, -s], [s, s], [-s, s]].map(([a, b]) => screen(turn(n.map((k, j) => k + u[j] * a + v[j] * b))));
-    fill(c, quad(1), EDGE);
-    fill(c, quad(0.86), 6 + FACE_COLOR[f] * 3 + shade(normal));
-  });
+function text(canvas, words, cx, cy, extra) {
+  const glyphs = [...words].map((c) => (c === ' ' ? null : `_${c}`));
+  const widths = glyphs.map((g) => (g ? head[g][1] - 3 : 10));
+  let x = cx - (widths.reduce((a, b) => a + b, 0) + (extra ? 36 : 0)) / 2;
+  glyphs.forEach((g, n) => { if (g) paste(canvas, g, x + widths[n] / 2, cy); x += widths[n]; });
+  if (extra) drawGem(canvas, x + 20, cy);
 }
 
-function coin(c, cx, cy, size, turn) {
-  const screen = (p) => { const q = turn(p); return [cx + q[0] * size, cy - q[1] * size]; };
-  const ring = (r, z) => Array.from({ length: 36 }, (_, n) => [r * Math.cos((n / 18) * Math.PI), r * Math.sin((n / 18) * Math.PI), z]);
-  const near = ring(1, 0.13), far = ring(1, -0.13);
-  near.forEach((p, n) => {
-    const m = (n + 1) % near.length;
-    if (turn([p[0], p[1], 0])[2] > 0) fill(c, [p, near[m], far[m], far[n]].map(screen), n % 2 ? GOLD : DARK);
-  });
-  const front = turn([0, 0, 1])[2] > 0;
-  const z = front ? 0.13 : -0.13;
-  fill(c, ring(1, z).map(screen), GOLD + 2);
-  fill(c, ring(0.82, z).map(screen), GOLD + 1);
-  // H on the front, T on the back (flipped so it reads upright after turning over)
-  const bars = front
-    ? [[-0.42, -0.5, -0.18, 0.5], [0.18, -0.5, 0.42, 0.5], [-0.2, -0.12, 0.2, 0.12]]
-    : [[-0.45, 0.26, 0.45, 0.5], [-0.13, -0.5, 0.13, 0.3]];
-  for (const [x1, y1, x2, y2] of bars) {
-    fill(c, [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([x, y]) => screen([x, front ? y : -y, z])), DARK);
+// Small gem after the winnings
+function drawGem(canvas, cx, cy) {
+  for (let y = -11; y <= 13; y++) {
+    const half = y < -3 ? 9 + (y + 11) / 2 : 13 * (1 - (y + 3) / 16);
+    for (let x = -Math.floor(half); x <= half; x++) {
+      const to = ((cy + y) * W + Math.round(cx) + x) * 4;
+      canvas.set(y < -3 ? [222, 196, 255, 255] : x < 0 ? [190, 130, 255, 255] : [140, 80, 220, 255], to);
+    }
+  }
+}
+
+function confetti(canvas, t) {
+  const colors = [[255, 80, 100], [80, 160, 255], [80, 220, 120], [255, 210, 60], [200, 120, 255], [255, 255, 255]];
+  for (let n = 0; n < 70; n++) {
+    const x = (n % 2 ? 14 : 384) + ((n * 37) % 80);
+    const y = Math.round(150 + ((n * 53) % 90) + t * 6);
+    for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 8; dx++) {
+      if (y + dy < H - 6) canvas.set([...colors[n % 6], 255], ((y + dy) * W + x + dx) * 4);
+    }
   }
 }
 
 function lzw(pixels) {
-  const out = [], CLEAR = 32, END = 33;
-  let bits = 0, count = 0, size = 6, next = 34, dict = new Map();
+  const out = [];
+  let bits = 0, count = 0, size = 9, next = 258, dict = new Map();
   const emit = (code) => {
     bits |= code << count;
     count += size;
-    while (count >= 8) { out.push(bits & 255); bits >>= 8; count -= 8; }
+    while (count >= 8) { out.push(bits & 255); bits >>>= 8; count -= 8; }
   };
   emit(CLEAR);
   let current = pixels[0];
   for (let n = 1; n < pixels.length; n++) {
-    const key = (current << 8) | pixels[n];
-    if (dict.has(key)) { current = dict.get(key); continue; }
+    const key = current * 256 + pixels[n];
+    const found = dict.get(key);
+    if (found !== undefined) { current = found; continue; }
     emit(current);
     if (next < 4096) {
       if (next === 1 << size) size++;
       dict.set(key, next++);
-    } else { emit(CLEAR); dict = new Map(); size = 6; next = 34; }
+    } else { emit(CLEAR); dict = new Map(); size = 9; next = 258; }
     current = pixels[n];
   }
   emit(current);
   emit(END);
   if (count) out.push(bits & 255);
-  const blocks = [5];
+  const blocks = [8];
   for (let n = 0; n < out.length; n += 255) {
     const part = out.slice(n, n + 255);
     blocks.push(part.length, ...part);
@@ -96,33 +100,63 @@ function lzw(pixels) {
   return Buffer.from(blocks);
 }
 
-function gif(w, h, draw, frames = 24) {
+function gif(frames, draw) {
   const word = (n) => [n & 255, n >> 8];
-  const colors = Array.from({ length: 32 }, (_, n) => [...Buffer.from(PALETTE[n] ?? '000000', 'hex')]).flat();
-  const parts = [Buffer.from('GIF89a'), Buffer.from([...word(w), ...word(h), 0xf4, 0, 0, ...colors])];
-  for (let f = 0; f <= frames; f++) {
-    const c = { w, h, px: new Uint8Array(w * h) };
-    c.px.fill(BG);
-    draw(c, f / frames);
-    const delay = f === frames ? 6000 : 9; // hold the result
-    parts.push(Buffer.from([0x21, 0xf9, 4, 4, ...word(delay), 0, 0, 0x2c, 0, 0, 0, 0, ...word(w), ...word(h), 0]), lzw(c.px));
+  const colors = [];
+  for (let n = 0; n < 256; n++) colors.push(...(n < 255 ? palette.subarray(n * 4, n * 4 + 3) : [0, 0, 0]));
+  const parts = [Buffer.from('GIF89a'), Buffer.from([...word(W), ...word(H), 0xf7, 0, 0, ...colors])];
+  let previous = null;
+  for (let f = 0; f < frames; f++) {
+    const canvas = new Uint8ClampedArray(sprite('bg').data);
+    draw(canvas, f);
+    const pixels = new Uint8Array(W * H);
+    for (let p = 0; p < W * H; p++) pixels[p] = nearest(canvas[p * 4], canvas[p * 4 + 1], canvas[p * 4 + 2]);
+    // only send the pixels that changed since the last frame
+    const changed = previous ? pixels.map((v, p) => (v === previous[p] ? SAME : v)) : pixels;
+    previous = pixels;
+    const delay = f === frames - 1 ? 6000 : 7;
+    parts.push(Buffer.from([0x21, 0xf9, 4, 5, ...word(delay), SAME, 0, 0x2c, 0, 0, 0, 0, ...word(W), ...word(H), 0]), lzw(changed));
   }
   parts.push(Buffer.from([0x3b]));
   return Buffer.concat(parts);
 }
 
-// results: four color numbers, 0 Red, 1 Blue, 2 Green, 3 Yellow
-const diceGif = (results) => gif(440, 160, (c, t) => {
-  const left = (1 - t) ** 2;
+const COLOR = ['red', 'blue', 'green', 'yellow'];
+const short = (n) => {
+  for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (n >= size) return `${Math.floor((n / size) * 10) / 10}${letter}`;
+  return String(n);
+};
+
+function banner(canvas, won) {
+  paste(canvas, won ? 'green_l' : 'gray_l', W / 2, 232);
+  text(canvas, won ? `YOU WIN +${short(won)}` : 'NO WIN', W / 2, 232, won > 0);
+}
+
+// results: four color numbers, pick: the player's color number
+const diceGif = (results, pick, won) => gif(25, (canvas, f) => {
   results.forEach((color, n) => {
-    const turn = chain(rx(0.2), ry(-0.22), rx(left * (11 + n * 2)), ry(left * (14 - n * 2)), TO_FRONT[color]);
-    die(c, 58 + n * 108, 102 - Math.abs(Math.sin(t * Math.PI * 3)) * (1 - t) * 60, 30, turn);
+    const step = Math.max(0, Math.min(15, f - n)); // dice land one after another
+    const bounce = Math.abs(Math.sin((step / 15) * Math.PI * 2)) * (1 - step / 15) * 55;
+    paste(canvas, `die${color}_${step}`, 72 + n * 112, 100 - bounce);
   });
+  if (f < 20) return;
+  paste(canvas, `${COLOR[pick]}_s`, W / 2, 184);
+  text(canvas, `${results.filter((c) => c === pick).length} OF 4 ${COLOR[pick].toUpperCase()}`, W / 2, 184);
+  banner(canvas, won);
+  if (won) confetti(canvas, f - 20);
 });
 
-const coinGif = (heads) => gif(220, 260, (c, t) => {
-  const angle = (heads ? 0 : Math.PI) - (1 - t) ** 2 * Math.PI * 10;
-  coin(c, 110, 180 - Math.sin(Math.PI * t) * 110, 68, chain(ry(0.22), rx(angle)));
-});
+const coinGif = (heads, won) => {
+  const flips = heads ? 24 : 30; // ends on pose 0 (heads) or pose 6 (tails)
+  return gif(flips + 5, (canvas, f) => {
+    const t = Math.min(1, f / flips);
+    paste(canvas, `coin${Math.min(f, flips) % 12}`, W / 2, 125 - Math.sin(Math.PI * t) * 45);
+    if (f <= flips) return;
+    paste(canvas, 'yellow_s', W / 2, 32);
+    text(canvas, heads ? 'HEADS' : 'TAILS', W / 2, 32);
+    banner(canvas, won);
+    if (won) confetti(canvas, f - flips);
+  });
+};
 
 module.exports = { diceGif, coinGif };
