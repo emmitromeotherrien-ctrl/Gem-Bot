@@ -14,6 +14,7 @@ const db = store.db;
 
 const PREFIX = 'custom-giveaway:';
 const MAX_DURATION = 7 * 24 * 60 * 60 * 1000;
+const DELETE_AFTER_END = 60 * 1000;
 const timers = new Map();
 
 db.exec(`
@@ -179,6 +180,16 @@ async function finishGiveaway(client, id) {
     components: [entryButton(id, true)],
     allowedMentions: { parse: [] }
   });
+
+  // Delete the ended giveaway message after 60 seconds.
+  setTimeout(async () => {
+    try {
+      await message.delete();
+      console.log(`Deleted ended giveaway ${id}.`);
+    } catch (error) {
+      console.error(`Could not delete ended giveaway ${id}:`, error);
+    }
+  }, DELETE_AFTER_END);
 }
 
 function schedule(client, giveaway) {
