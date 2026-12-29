@@ -862,3 +862,10 @@ if (PORT) {
     response.end('Gem Bot is running.');
   }).listen(PORT);
 }
+
+// DISCORD LOGIN
+
+client.login(DISCORD_TOKEN).catch(error => {
+  console.error('Login failed:', error);
+  process.exit(1);
+});
