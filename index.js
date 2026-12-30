@@ -301,8 +301,7 @@ return customGiveaways.handleCommand(interaction, { embed, fmt });
 }
 
 if (ONLY_IN[name] && interaction.channelId !== ONLY_IN[name]) {
-throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);
-}
+throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);}
 
 if (['give', 'addgems'].includes(name) && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
 throw new GemError('Only administrators can use this command.');
@@ -525,7 +524,7 @@ try {
 // STARTUP
 
 client.once(Events.ClientReady, async ready => {
-console.log(Logged in as ${ready.user.tag});
+console.log(`Logged in as ${ready.user.tag}`);
 
 try {
 await loadGem(ready.application);
