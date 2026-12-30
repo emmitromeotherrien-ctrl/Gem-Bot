@@ -64,7 +64,7 @@ console.log('Custom gem emoji loaded.');
 function leaderboard() {
 const rows = store.top().map((member, index) => {
 const place = ['🥇', '🥈', '🥉'][index] || `**${index + 1}.**`;
-return ${place} ${ranks.badge(member.balance)} <@${member.id}>: ${fmt(member.balance)};
+return `${place} ${ranks.badge(member.balance)} <@${member.id}>: ${fmt(member.balance)}`;
 });
 return embed('🏆 Richest Members', rows.join('\n') || 'Nobody has gems yet.');
 }
