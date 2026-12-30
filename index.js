@@ -301,7 +301,7 @@ return customGiveaways.handleCommand(interaction, { embed, fmt });
 }
 
 if (ONLY_IN[name] && interaction.channelId !== ONLY_IN[name]) {
-throw new GemError(Use /${name} in <#${ONLY_IN[name]}>.);
+throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);
 }
 
 if (['give', 'addgems'].includes(name) && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
