@@ -1,4 +1,3 @@
-
 const crypto = require('node:crypto');
 const {
   SlashCommandBuilder,
@@ -6,7 +5,8 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  MessageFlags
+  MessageFlags,
+  EmbedBuilder
 } = require('discord.js');
 
 const store = require('./database');
@@ -16,6 +16,8 @@ const PREFIX = 'custom-giveaway:';
 const MAX_DURATION = 7 * 24 * 60 * 60 * 1000;
 const DELETE_AFTER_END = 60 * 1000;
 const timers = new Map();
+const watching = new Set();
+const UPDATE_EVERY = 5_000;
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS custom_giveaways (
@@ -166,10 +168,11 @@ async function finishGiveaway(client, id) {
 
   if (!message) return;
 
-  const description = winners.length
+  const total = `**Entries:** ${entryCount(id)}\n\n`;
+  const description = total + (winners.length
     ? `${winners.map(user => `<@${user}>`).join('\n')}\n\n` +
       `Each winner received ${giveaway.amount.toLocaleString('en-US')} reward gems!`
-    : 'Nobody entered this giveaway.';
+    : 'Nobody entered this giveaway.');
 
   await message.edit({
     embeds: [{
@@ -192,7 +195,61 @@ async function finishGiveaway(client, id) {
   }, DELETE_AFTER_END);
 }
 
+const entryCount = (id) => db.prepare(
+  'SELECT COUNT(*) AS count FROM custom_giveaway_entries WHERE giveaway_id = ?'
+).get(id).count;
+
+function timeLeft(ms) {
+  const s = Math.ceil(ms / 1000);
+  if (s >= 86400) return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+// Keeps the entry count and countdown on the giveaway message up to date.
+async function watch(client, id) {
+  if (watching.has(id)) return;
+  watching.add(id);
+  const row = () => db.prepare('SELECT * FROM custom_giveaways WHERE id = ?').get(id);
+  let message = null;
+
+  const update = async () => {
+    try {
+      let giveaway = row();
+      if (!giveaway || giveaway.ended || Date.now() >= giveaway.ends_at) return watching.delete(id);
+
+      if (!message) {
+        const channel = await client.channels.fetch(giveaway.channel_id);
+        message = await channel.messages.fetch(giveaway.message_id);
+        giveaway = row(); // it may have ended while we were fetching
+        if (giveaway.ended) return watching.delete(id);
+      }
+
+      const old = message.embeds[0].description;
+      const next = old
+        .replace(/^\*\*Entries:\*\*.*$/m, `**Entries:** ${entryCount(id)}`)
+        .replace(/^(Ends |\*\*Time left:).*$/m, `**Time left:** ${timeLeft(giveaway.ends_at - Date.now())} (ends <t:${Math.ceil(giveaway.ends_at / 1000)}:T>)`);
+
+      if (next !== old) {
+        message = await message.edit({
+          embeds: [EmbedBuilder.from(message.embeds[0]).setDescription(next)],
+          allowedMentions: { parse: [] }
+        });
+      }
+    } catch (error) {
+      if (error.code === 10008) return watching.delete(id); // message was deleted
+      console.error('Giveaway countdown failed:', error.message);
+    }
+
+    setTimeout(update, UPDATE_EVERY).unref?.();
+  };
+
+  await update();
+}
+
 function schedule(client, giveaway) {
+  watch(client, giveaway.id);
   if (timers.has(giveaway.id)) return;
 
   const delay = Math.max(0, giveaway.ends_at - Date.now());
@@ -350,9 +407,7 @@ async function handleButton(interaction) {
     throw new Error('You have already entered this giveaway.');
   }
 
-  const count = db.prepare(
-    'SELECT COUNT(*) AS count FROM custom_giveaway_entries WHERE giveaway_id = ?'
-  ).get(id).count;
+  const count = entryCount(id);
 
   await interaction.reply({
     content: `🎉 You're entered! There are now ${count} entries.`,
