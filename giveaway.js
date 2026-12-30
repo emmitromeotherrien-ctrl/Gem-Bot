@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const store = require('./database');
 
-const POT = 50e6;
+const POT = 25e6;
 const WINNERS = 5;
 const EVERY = 60_000;
 
@@ -45,6 +45,8 @@ module.exports = ({ embed, fmt }) => {
   }
 
   return function start(client) {
+    // The invite race lives in race.js and starts alongside the giveaways.
+    require('./race')({ embed, fmt })(client).catch((error) => console.error('Invite race failed:', error.message));
     const channelId = process.env.GIVEAWAY_CHANNEL_ID;
     if (!channelId) return console.log('Giveaways off: GIVEAWAY_CHANNEL_ID is not set.');
     let busy = false;
