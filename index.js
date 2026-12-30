@@ -55,7 +55,7 @@ const emojis = await application.emojis.fetch();
 const emoji = emojis.find(item => item.name === name)
 || await application.emojis.create({ attachment: image, name });
 
-gem.text = <:${name}:${emoji.id}>;
+gem.text = `<:${name}:${emoji.id}>`;
 gem.id = emoji.id;
 gem.url = emoji.imageURL({ extension: 'png', size: 128 });
 console.log('Custom gem emoji loaded.');
