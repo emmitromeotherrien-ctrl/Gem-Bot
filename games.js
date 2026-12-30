@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const { MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle } = require('discord.js');
 const store = require('./database');
-const { diceGif, coinGif } = require('./art');
+const { diceGif, coinGif, blackjackGif } = require('./art');
 const { GemError } = store;
 
 // Wager handling, for a database.js that does not have it. Wagers are held until a game ends.
@@ -108,7 +108,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       clear(game);
       try {
         if (game.type === 'blackjack') { // stand, so waiting out a bad hand gives no refund
-          game.edit?.(finish(game)).then(() => vanish(game.last)).catch(log);
+          play(game.last, game, finish(game, onTable(game))).then(() => vanish(game.last)).catch(log);
           return;
         }
         if (game.type === 'mines' && game.safe.size) store.settle(game.id, game.owner, payout(game));
@@ -162,16 +162,25 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
   }
 
   const cards = (hand) => hand.map((card) => `\`${card}\``).join(' ');
+  const onTable = (game) => ({ hand: game.hand.length, dealer: game.dealer.length });
 
-  function table(game, title = '🃏 Blackjack', result = '') {
-    const over = Boolean(result);
-    const dealer = over ? `${cards(game.dealer)} = **${total(game.dealer)}**` : `${cards(game.dealer.slice(0, 1))} \`??\``;
-    const buttons = over ? [] : [row(button(`tile:${game.id}:hit`, 'Hit', ButtonStyle.Primary), button(`tile:${game.id}:stand`, 'Stand'))];
-    return view(title, `Wager: ${fmt(game.wager)}\n\n**Dealer:** ${dealer}\n**You:** ${cards(game.hand)} = **${total(game.hand)}**\n\n${result}`, buttons);
+  // A blackjack message: the animation plus its text and buttons. The text never runs ahead of the cards.
+  function table(game, { seen, reveal = false, result = null } = {}) {
+    const art = blackjackGif({ hand: game.hand, dealer: game.dealer, seen, reveal, result });
+    const buttons = (disabled) => (result ? [] : [row(button(`tile:${game.id}:hit`, '🂠 Hit', ButtonStyle.Success, disabled), button(`tile:${game.id}:stand`, '✋ Stand', ButtonStyle.Danger, disabled))]);
+    const dealer = result ? `${cards(game.dealer)} = **${total(game.dealer)}**` : `${cards(game.dealer.slice(0, 1))} \`??\``;
+    const hands = `**Dealer:** ${dealer}\n**You:** ${cards(game.hand)} = **${total(game.hand)}**`;
+    return {
+      ms: art.ms,
+      // shown while the cards move
+      first: { ...view('🃏 Blackjack', `Wager: ${fmt(game.wager)}`, buttons(true)), files: [{ attachment: art.data, name: 'blackjack.gif' }], attachments: [] },
+      // shown once they have landed
+      last: view(result?.title ?? '🃏 Your move', `Wager: ${fmt(game.wager)}\n\n${hands}\n\n${result?.outcome ?? 'Hit or Stand?'}`, buttons(false)),
+    };
   }
 
-  // Ends the round: the dealer draws to 17, the wager is paid and the final table is returned.
-  function finish(game) {
+  // Ends the round: the dealer draws to 17, the wager is paid and the reveal is animated.
+  function finish(game, seen) {
     const natural = (hand) => hand.length === 2 && total(hand) === 21;
     const mine = total(game.hand);
     if (mine <= 21 && !natural(game.hand) && !natural(game.dealer)) {
@@ -180,15 +189,26 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const theirs = total(game.dealer);
     let won = 0;
     let title = '💨 Dealer Wins';
-    if (mine > 21) title = '💥 Bust!';
-    else if (natural(game.hand) && !natural(game.dealer)) { won = Math.floor(game.wager * 2.5); title = '✨ Blackjack!'; }
+    let label = 'DEALER WINS';
+    if (mine > 21) { title = '💥 Bust!'; label = 'BUST'; }
+    else if (natural(game.hand) && !natural(game.dealer)) { won = Math.floor(game.wager * 2.5); title = '✨ Blackjack!'; label = 'BLACKJACK'; }
     else if (natural(game.dealer) && !natural(game.hand)) title = '💨 Dealer Blackjack';
-    else if (theirs > 21 || mine > theirs) { won = game.wager * 2; title = '✨ You Win!'; }
-    else if (mine === theirs) { won = game.wager; title = '🤝 Push'; }
+    else if (theirs > 21 || mine > theirs) { won = game.wager * 2; title = '✨ You Win!'; label = 'YOU WIN'; }
+    else if (mine === theirs) { won = game.wager; title = '🤝 Push'; label = 'PUSH'; }
     clear(game);
     const balance = store.settle(game.id, game.owner, won);
-    const outcome = won > game.wager ? `🎉 You received ${fmt(won)}!` : won ? 'Your wager was returned.' : `You lost ${fmt(game.wager)}.`;
-    return table(game, title, `${outcome}\nBalance: ${fmt(balance)}`);
+    const outcome = `${won > game.wager ? `🎉 You received ${fmt(won)}!` : won ? 'Your wager was returned.' : `You lost ${fmt(game.wager)}.`}\nBalance: ${fmt(balance)}`;
+    return table(game, { seen, reveal: true, result: { title, label, won, outcome } });
+  }
+
+  // Plays a move's animation, then shows its text. Clicks are ignored until it is done.
+  async function play(i, game, move) {
+    game.busy = true;
+    try {
+      await i.editReply(move.first);
+      await sleep(move.ms);
+      await i.editReply(move.last);
+    } finally { game.busy = false; }
   }
 
   async function deal(i, wager) {
@@ -200,15 +220,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     }
     const game = { id: crypto.randomUUID(), type: 'blackjack', wager, owner: i.user.id, deck, hand: [deck.pop(), deck.pop()], dealer: [deck.pop(), deck.pop()] };
     store.stake(game.id, i.user.id, wager);
-    const done = total(game.hand) === 21 || total(game.dealer) === 21; // a blackjack ends it at once
-    if (!done) {
-      active.set(game.id, game);
-      expire(game);
-    }
-    await i.reply({ ...(done ? finish(game) : table(game)), flags: MessageFlags.Ephemeral });
-    if (done) return vanish(i);
+    active.set(game.id, game);
+    expire(game);
     game.last = i;
     game.edit = (payload) => game.last.editReply(payload);
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const done = total(game.hand) === 21 || total(game.dealer) === 21; // a blackjack ends it at once
+    await play(i, game, done ? finish(game) : table(game));
+    if (done) vanish(i);
   }
 
   function form(i, type, side = '') {
@@ -246,11 +265,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const tile = Number(extra);
     game.last = i;
     if (game.type === 'blackjack') {
+      await i.deferUpdate();
+      if (game.busy || !active.has(game.id)) return; // a second click while the cards were moving
+      const seen = onTable(game);
       if (extra === 'hit') {
         game.hand.push(game.deck.pop());
-        if (total(game.hand) < 21) { expire(game); return i.update(table(game)); }
+        if (total(game.hand) < 21) { expire(game); return play(i, game, table(game, { seen })); }
       }
-      await i.update(finish(game)); // stand, bust or 21
+      await play(i, game, finish(game, seen)); // stand, bust or 21
       return vanish(i);
     }
     if (action === 'tile') {
