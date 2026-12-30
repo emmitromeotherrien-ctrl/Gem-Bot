@@ -44,7 +44,9 @@ if (typeof store.stake !== 'function') {
   };
 }
 
-const PAYS = { dice: 1.4, flip: 1.95 };
+const PAYS = { dice: 1.4, flip: 1.95, race: 2 };
+const GEMS = [['Red', '🔴'], ['Blue', '🔵'], ['Green', '🟢'], ['Purple', '🟣']];
+const BUMP_AFTER = 4_000; // how soon a panel moves back below new chat messages
 const TIMEOUT = 10 * 60_000;
 const COLORS = [['Red', '🟥'], ['Blue', '🟦'], ['Green', '🟩'], ['Yellow', '🟨']];
 const TILES = 20;
@@ -82,21 +84,42 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       () => [button('new:mines', 'Play Mines', ButtonStyle.Primary)]],
     blackjack: ['BLACKJACK_CHANNEL_ID', '🃏 Blackjack', 'One round against the dealer (the bot). Hit or stand, closest to 21 wins. A win pays 2x, a two card blackjack pays 2.5x, a tie returns your wager. The dealer stands on 17.',
       () => [button('new:blackjack', 'Play Blackjack', ButtonStyle.Primary)]],
+    race: ['GEMRACE_CHANNEL_ID', '🏁 Gem Race', `Pick your gem and set a wager. The bot gets another gem and you race down the dirt track. Cross the checkered line first to win ${PAYS.race}x.`,
+      () => GEMS.map(([name, dot]) => button(`new:race:${name}`, `${dot} ${name}`))],
   };
 
-  async function postPanels(client, forceNew = false) {
-    for (const [key, [env, title, text, buttons]] of Object.entries(PANELS)) {
-      // Blackjack shares the coinflip channel unless it is given its own.
-      const channel = await client.channels.fetch(process.env[env] || process.env.COINFLIP_CHANNEL_ID);
-      if (!channel?.isTextBased() || channel.guildId !== process.env.GUILD_ID) throw new Error(`${env} is not a text channel in your server.`);
-      const saved = store.getMeta(`panel:${key}`);
-      const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
-      const panel = view(title, text, [row(...buttons())]);
-      if (old && !forceNew) { await old.edit(panel); continue; }
-      const message = await channel.send(panel);
-      store.setMeta(`panel:${key}`, message.id);
-      if (old) await old.delete().catch(() => null);
-    }
+  // Games without a channel of their own share the coinflip channel.
+  const channelOf = (key) => process.env[PANELS[key][0]] || process.env.COINFLIP_CHANNEL_ID;
+
+  // Sends a fresh panel to the bottom of its channel, then removes the old one.
+  async function postPanel(client, key) {
+    const [env, title, text, buttons] = PANELS[key];
+    const channel = await client.channels.fetch(channelOf(key));
+    if (!channel?.isTextBased() || channel.guildId !== process.env.GUILD_ID) throw new Error(`${env} is not a text channel in your server.`);
+    const saved = store.getMeta(`panel:${key}`);
+    const message = await channel.send(view(title, text, [row(...buttons())]));
+    store.setMeta(`panel:${key}`, message.id);
+    if (saved) await channel.messages.delete(saved).catch(() => null);
+  }
+
+  // Keeps the games below the chat: after someone talks in a game channel, its panels are posted again.
+  function stayAtBottom(client) {
+    const waiting = new Set();
+    client.on('messageCreate', (message) => {
+      const id = message.channelId;
+      const keys = Object.keys(PANELS).filter((key) => channelOf(key) === id);
+      if (!keys.length || message.author.id === client.user.id || waiting.has(id)) return;
+      waiting.add(id);
+      setTimeout(async () => {
+        waiting.delete(id); // anything said from now on starts another round
+        for (const key of keys) await postPanel(client, key).catch(log);
+      }, BUMP_AFTER);
+    });
+  }
+
+  async function postPanels(client) {
+    for (const key of Object.keys(PANELS)) await postPanel(client, key);
+    stayAtBottom(client);
   }
 
   const clear = (game) => { clearTimeout(game.timer); active.delete(game.id); };
@@ -140,6 +163,28 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const landed = rolls.map((n) => (dice ? `${COLORS[n][1]} ${names[n]}` : names[n])).join(' • ');
     const outcome = won ? `🎉 You won ${fmt(won)}!` : `You lost ${fmt(wager)}.`;
     await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `**${landed}**\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
+    vanish(i);
+  }
+
+  // Gem race: the winner is a fair coin toss, paid first and then shown.
+  async function gemRace(i, pick, wager) {
+    const names = GEMS.map(([name]) => name);
+    if (!names.includes(pick)) throw new GemError('This panel is old. Use the newest one.');
+    const others = names.filter((name) => name !== pick);
+    const bot = others[crypto.randomInt(others.length)];
+    const won = crypto.randomInt(2) === 0;
+    const prize = won ? wager * PAYS.race : 0;
+    const id = crypto.randomUUID();
+    store.stake(id, i.user.id, wager);
+    const balance = store.settle(id, i.user.id, prize);
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const art = require('./gemrace')({ mine: pick, bot, won, payout: prize });
+    const icon = (name) => `${GEMS.find(([n]) => n === name)[1]} ${name}`;
+    const lineup = `You: **${icon(pick)}**\nBot: **${icon(bot)}**`;
+    await i.editReply({ ...view('🏁 They\'re off!', lineup), files: [{ attachment: art.data, name: 'race.gif' }] });
+    await sleep(art.ms);
+    const outcome = won ? `🎉 You won ${fmt(prize)}!` : `You lost ${fmt(wager)}.`;
+    await i.editReply(view(won ? '✨ Your Gem Wins!' : '💨 The Bot Wins', `${lineup}\n\n${outcome}\nBalance: ${fmt(balance)}`));
     vanish(i);
   }
 
@@ -240,6 +285,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
     if (type === 'blackjack') return deal(i, wager);
+    if (type === 'race') return gemRace(i, side, wager);
     if (type !== 'mines') return instant(i, type, side, wager);
     if ([...active.values()].some((g) => g.owner === i.user.id && g.type === 'mines')) throw new GemError('Finish your current Mines game first.');
     const count = Number(i.fields.getTextInputValue('mines').trim());
