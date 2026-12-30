@@ -49,6 +49,21 @@ const TIMEOUT = 10 * 60_000;
 const COLORS = [['Red', '🟥'], ['Blue', '🟦'], ['Green', '🟩'], ['Yellow', '🟨']];
 const TILES = 20;
 const EDGE = 0.97; // mines pays 97% of fair odds
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const SUITS = ['♠', '♥', '♦', '♣'];
+
+// Blackjack hand value. An ace counts as 11 unless that would go over 21.
+function total(hand) {
+  let sum = 0;
+  let aces = 0;
+  for (const card of hand) {
+    const rank = card.slice(0, -1);
+    if (rank === 'A') aces++;
+    sum += rank === 'A' ? 11 : Math.min(10, Number(rank) || 10);
+  }
+  while (sum > 21 && aces--) sum -= 10;
+  return sum;
+}
 const active = new Map(); // game id -> game
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -65,11 +80,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       () => [button('new:flip:Heads', 'Heads', ButtonStyle.Primary), button('new:flip:Tails', 'Tails', ButtonStyle.Primary)]],
     mines: ['MINES_CHANNEL_ID', '💣 Mines', 'Set a wager and pick 1 to 19 mines. Each safe tile raises your payout. Cash out any time. Hit a mine and you lose the wager.',
       () => [button('new:mines', 'Play Mines', ButtonStyle.Primary)]],
+    blackjack: ['BLACKJACK_CHANNEL_ID', '🃏 Blackjack', 'One round against the dealer (the bot). Hit or stand, closest to 21 wins. A win pays 2x, a two card blackjack pays 2.5x, a tie returns your wager. The dealer stands on 17.',
+      () => [button('new:blackjack', 'Play Blackjack', ButtonStyle.Primary)]],
   };
 
   async function postPanels(client, forceNew = false) {
     for (const [key, [env, title, text, buttons]] of Object.entries(PANELS)) {
-      const channel = await client.channels.fetch(process.env[env]);
+      // Blackjack shares the coinflip channel unless it is given its own.
+      const channel = await client.channels.fetch(process.env[env] || process.env.COINFLIP_CHANNEL_ID);
       if (!channel?.isTextBased() || channel.guildId !== process.env.GUILD_ID) throw new Error(`${env} is not a text channel in your server.`);
       const saved = store.getMeta(`panel:${key}`);
       const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
@@ -89,6 +107,10 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     game.timer = setTimeout(() => {
       clear(game);
       try {
+        if (game.type === 'blackjack') { // stand, so waiting out a bad hand gives no refund
+          game.edit?.(finish(game)).then(() => vanish(game.last)).catch(log);
+          return;
+        }
         if (game.type === 'mines' && game.safe.size) store.settle(game.id, game.owner, payout(game));
         else store.refund(game.id);
         const note = 'This game timed out. Wagers were refunded, or your Mines winnings were cashed out.';
@@ -139,6 +161,56 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     return view(title, `Wager: ${fmt(game.wager)} • Mines: **${game.mines.size}**\nSafe tiles: **${game.safe.size}**\n${extra}`, rows);
   }
 
+  const cards = (hand) => hand.map((card) => `\`${card}\``).join(' ');
+
+  function table(game, title = '🃏 Blackjack', result = '') {
+    const over = Boolean(result);
+    const dealer = over ? `${cards(game.dealer)} = **${total(game.dealer)}**` : `${cards(game.dealer.slice(0, 1))} \`??\``;
+    const buttons = over ? [] : [row(button(`tile:${game.id}:hit`, 'Hit', ButtonStyle.Primary), button(`tile:${game.id}:stand`, 'Stand'))];
+    return view(title, `Wager: ${fmt(game.wager)}\n\n**Dealer:** ${dealer}\n**You:** ${cards(game.hand)} = **${total(game.hand)}**\n\n${result}`, buttons);
+  }
+
+  // Ends the round: the dealer draws to 17, the wager is paid and the final table is returned.
+  function finish(game) {
+    const natural = (hand) => hand.length === 2 && total(hand) === 21;
+    const mine = total(game.hand);
+    if (mine <= 21 && !natural(game.hand) && !natural(game.dealer)) {
+      while (total(game.dealer) < 17) game.dealer.push(game.deck.pop());
+    }
+    const theirs = total(game.dealer);
+    let won = 0;
+    let title = '💨 Dealer Wins';
+    if (mine > 21) title = '💥 Bust!';
+    else if (natural(game.hand) && !natural(game.dealer)) { won = Math.floor(game.wager * 2.5); title = '✨ Blackjack!'; }
+    else if (natural(game.dealer) && !natural(game.hand)) title = '💨 Dealer Blackjack';
+    else if (theirs > 21 || mine > theirs) { won = game.wager * 2; title = '✨ You Win!'; }
+    else if (mine === theirs) { won = game.wager; title = '🤝 Push'; }
+    clear(game);
+    const balance = store.settle(game.id, game.owner, won);
+    const outcome = won > game.wager ? `🎉 You received ${fmt(won)}!` : won ? 'Your wager was returned.' : `You lost ${fmt(game.wager)}.`;
+    return table(game, title, `${outcome}\nBalance: ${fmt(balance)}`);
+  }
+
+  async function deal(i, wager) {
+    if ([...active.values()].some((g) => g.owner === i.user.id && g.type === 'blackjack')) throw new GemError('Finish your current Blackjack hand first.');
+    const deck = SUITS.flatMap((suit) => RANKS.map((rank) => rank + suit));
+    for (let k = deck.length - 1; k > 0; k--) {
+      const j = crypto.randomInt(k + 1);
+      [deck[k], deck[j]] = [deck[j], deck[k]];
+    }
+    const game = { id: crypto.randomUUID(), type: 'blackjack', wager, owner: i.user.id, deck, hand: [deck.pop(), deck.pop()], dealer: [deck.pop(), deck.pop()] };
+    store.stake(game.id, i.user.id, wager);
+    const done = total(game.hand) === 21 || total(game.dealer) === 21; // a blackjack ends it at once
+    if (!done) {
+      active.set(game.id, game);
+      expire(game);
+    }
+    await i.reply({ ...(done ? finish(game) : table(game)), flags: MessageFlags.Ephemeral });
+    if (done) return vanish(i);
+    game.last = i;
+    game.edit = (payload) => game.last.editReply(payload);
+  }
+
   function form(i, type, side = '') {
     const input = (id, label, hint) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(24));
     const rows = [input('wager', 'Wager', '100, 1k, 1m, 1b, 1t')];
@@ -148,8 +220,9 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
 
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
+    if (type === 'blackjack') return deal(i, wager);
     if (type !== 'mines') return instant(i, type, side, wager);
-    if ([...active.values()].some((g) => g.owner === i.user.id)) throw new GemError('Finish your current Mines game first.');
+    if ([...active.values()].some((g) => g.owner === i.user.id && g.type === 'mines')) throw new GemError('Finish your current Mines game first.');
     const count = Number(i.fields.getTextInputValue('mines').trim());
     if (!Number.isInteger(count) || count < 1 || count >= TILES) throw new GemError('Choose a whole number of mines from 1 to 19.');
     const game = { id: crypto.randomUUID(), type, wager, owner: i.user.id, mines: new Set(), safe: new Set() };
@@ -172,6 +245,14 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     if (me !== game.owner) throw new GemError('This is not your game.');
     const tile = Number(extra);
     game.last = i;
+    if (game.type === 'blackjack') {
+      if (extra === 'hit') {
+        game.hand.push(game.deck.pop());
+        if (total(game.hand) < 21) { expire(game); return i.update(table(game)); }
+      }
+      await i.update(finish(game)); // stand, bust or 21
+      return vanish(i);
+    }
     if (action === 'tile') {
       if (game.mines.has(tile)) {
         clear(game);
