@@ -29,7 +29,7 @@ const env = name => process.env[name]?.trim();
 
 const gem = { text: '💎', id: null, url: null };
 
-const fmt = amount => ` ${gem.text} **${Number(amount).toLocaleString('en-US')}**`;
+const fmt = amount => `${gem.text} **${Number(amount).toLocaleString('en-US')}**`;
 const embed = (title, description) =>
 new EmbedBuilder()
 .setColor(0x7b2cbf)
