@@ -1,4 +1,3 @@
-
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -835,7 +834,7 @@ client.on(Events.GuildMemberAdd, async member => {
 
   const usedInvite = await findUsedInvite(member);
 
-  if (usedInvite?.inviter?.id) {
+   if (usedInvite?.inviter?.id) {
     const result = store.rewardInvite(
       usedInvite.inviter.id,
       member.id,
@@ -857,8 +856,36 @@ client.on(Events.GuildMemberAdd, async member => {
     const channelId = env('WELCOME_CHANNEL_ID');
 
     if (channelId) {
-      const channel =
-        await client.channels.fetch(channelId);
+      const channel = await client.channels.fetch(channelId);
 
-      if (
-        channel?.is
+      if (channel?.isTextBased()) {
+        await channel.send({
+          content:
+            `👋 Welcome ${member} to **Gem Hub**!` +
+            `\nYou are member **${member.guild.memberCount}**!` +
+            welcomeExtra
+        });
+      } else {
+        console.error('Welcome channel is missing or is not a text channel.');
+      }
+    }
+  } catch (error) {
+    console.error('Welcome message error:', error);
+  }
+});
+
+// Keep the bot's web port open for hosting services.
+if (PORT) {
+  http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Gem Bot is running.');
+  }).listen(PORT, () => {
+    console.log(`Web server listening on port ${PORT}`);
+  });
+}
+
+// Log in to Discord.
+client.login(DISCORD_TOKEN).catch(error => {
+  console.error('Login failed. Check DISCORD_TOKEN:', error);
+  process.exit(1);
+});
