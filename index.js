@@ -50,7 +50,7 @@ const ONLY_IN = { daily: env('DAILY_CHANNEL_ID'), balance: env('BALANCE_CHANNEL_
 
 async function loadGem(application) {
 const image = fs.readFileSync(path.join(__dirname, 'gem.png'));
-const name = gem_${crypto.createHash('sha1').update(image).digest('hex').slice(0, 8)};
+const name = `gem_${crypto.createHash('sha1').update(image).digest('hex').slice(0, 8)}`;
 const emojis = await application.emojis.fetch();
 const emoji = emojis.find(item => item.name === name)
 || await application.emojis.create({ attachment: image, name });
