@@ -138,6 +138,9 @@ return rounded;
 const games = require('./games')({ embed, fmt, parseAmount, gem });
 const GAME_BUTTON = /^(new|make|tile|cash):/;
 
+// CLANS
+const clans = require('./clans')({ embed, fmt, parseAmount });
+
 const amountOption = (option, description) =>
 option
 .setName('amount')
@@ -177,7 +180,8 @@ adminCommand('addgems', 'Admin: add or remove gems')
 .addUserOption(option => option.setName('member').setDescription('Member to adjust').setRequired(true))
 .addStringOption(option => amountOption(option, 'Example: 10k or -10k to remove')),
 
-...customGiveaways.commands
+...customGiveaways.commands,
+...clans.commands
 ].map(command => command.setDMPermission(false).toJSON());
 
 // INVITE TRACKING
@@ -300,6 +304,10 @@ if (name === 'giveaway' || name === 'rewardbalance') {
 return customGiveaways.handleCommand(interaction, { embed, fmt });
 }
 
+if (name === 'clanwar') {
+return clans.handleCommand(interaction);
+}
+
 if (ONLY_IN[name] && interaction.channelId !== ONLY_IN[name]) {
 throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);}
 
@@ -342,7 +350,8 @@ if (target.bot) throw new GemError('You cannot tip bots.');
 if (!interaction.options.getMember('member')) throw new GemError('That person is not in this server.');  
 
 const amount = parseAmount(interaction.options.getString('amount'));  
-const left = store.tip(interaction.id, interaction.user.id, target.id, amount);  
+const left = store.tip(interaction.id, interaction.user.id, target.id, amount);
+clans.recordTip(interaction.user.id, target.id, amount);  
 
 await updateMemberRank(interaction.client, interaction.user.id);  
 await updateMemberRank(interaction.client, target.id);  
@@ -565,6 +574,8 @@ startGiveaways(ready);
 console.error('Automatic giveaways failed:', error.message);
 }
 
+clans.start(ready);
+
 try {
 customGiveaways.start(ready);
 } catch (error) {
@@ -585,7 +596,9 @@ client.on(Events.InteractionCreate, async interaction => {
 if (interaction.guildId !== GUILD_ID) return;
 
 try {
-if (interaction.isChatInputCommand()) {
+if (interaction.customId?.startsWith('clan:')) {
+await clans.handle(interaction); // clan buttons, menus and pop-ups
+} else if (interaction.isChatInputCommand()) {
 await handleCommand(interaction);
 } else if (interaction.isButton()) {
 await handleComponent(interaction);
