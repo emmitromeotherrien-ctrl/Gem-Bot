@@ -1,9 +1,9 @@
 const crypto = require('node:crypto');
 const store = require('./database');
 
-const POT = 150e6;
-const WINNERS = 10;
-const EVERY = 5 * 60_000;
+const POT = 50e6;
+const WINNERS = 5;
+const EVERY = 60_000;
 
 module.exports = ({ embed, fmt }) => {
   async function reactors(message) {
@@ -65,7 +65,7 @@ module.exports = ({ embed, fmt }) => {
       busy = false;
     };
     tick();
-    setInterval(tick, 10_000);
+    setInterval(tick, 1_000);
     console.log('Giveaways running.');
   };
 };
