@@ -155,7 +155,7 @@ const diceGif = (results, pick, won) => gif(25, (canvas, f) => {
   if (won) confetti(canvas, f - 20);
 }, 'table');
 
-const coinGif = (heads, won) => {
+const coinGif = (heads, won, label) => { // label replaces the banner words in duels
   const flips = heads ? 24 : 30; // ends on pose 0 (heads) or pose 6 (tails)
   return gif(flips + 5, (canvas, f) => {
     const t = Math.min(1, f / flips);
@@ -163,7 +163,8 @@ const coinGif = (heads, won) => {
     if (f <= flips) return;
     paste(canvas, 'yellow_s', W / 2, 32);
     text(canvas, heads ? 'HEADS' : 'TAILS', W / 2, 32);
-    banner(canvas, won);
+    if (label) { paste(canvas, 'green_l', W / 2, 232); text(canvas, label, W / 2, 232); }
+    else banner(canvas, won);
     if (won) confetti(canvas, f - flips);
   }, 'table');
 };
