@@ -106,8 +106,8 @@ const warCommand = new SlashCommandBuilder().setName('clanwar').setDescription('
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
   .addSubcommand((s) => {
     s.setName('start').setDescription('Start a clan war in the clan wars channel');
-    for (const [name, description] of [['duration', 'Examples: 30m, 12h, 3d'], ['first', '1st place prize, e.g. 3b'], ['second', '2nd place prize, e.g. 1.5b'], ['third', '3rd place prize, e.g. 500m']]) {
-      s.addStringOption((o) => o.setName(name).setDescription(description).setRequired(true).setMaxLength(24));
+    for (const [name, description] of [['duration', 'Examples: 30m, 12h, 3d'], ['first', '1st place prize, e.g. 3b'], ['second', 'Optional: 2nd place prize'], ['third', 'Optional: 3rd place prize']]) {
+      s.addStringOption((o) => o.setName(name).setDescription(description).setRequired(name === 'duration' || name === 'first').setMaxLength(24));
     }
     return s;
   })
@@ -168,7 +168,9 @@ module.exports = ({ embed, fmt, parseAmount }) => {
 
     if (war) throw new GemError('A clan war is already running.');
     const ends = Date.now() + parseDuration(i.options.getString('duration'));
-    const prizes = ['first', 'second', 'third'].map((name) => parseAmount(i.options.getString(name)));
+    const [first, second, third] = ['first', 'second', 'third'].map((name) => i.options.getString(name));
+    if (third && !second) throw new GemError('Add a 2nd place prize before a 3rd.');
+    const prizes = [first, second, third].filter(Boolean).map(parseAmount); // one prize for each paid place
     const channel = await textChannel(i.client, await warChannel(i.client));
     const id = together(() => {
       if (runningWar()) throw new GemError('A clan war is already running.');
@@ -193,7 +195,7 @@ module.exports = ({ embed, fmt, parseAmount }) => {
   // Pays the top 3 clans that gained gems, splitting each prize between the current members.
   const endWar = (war) => together(() => {
     const prizes = JSON.parse(war.prizes);
-    const top = warRanking(war.id).filter((c) => c.score > 0).slice(0, 3).map((c, n) => {
+    const top = warRanking(war.id).filter((c) => c.score > 0).slice(0, prizes.length).map((c, n) => {
       const members = membersOf(c.id);
       const share = Math.floor(prizes[n] / members.length);
       for (const user of members) {
