@@ -135,8 +135,11 @@ return rounded;
 }
 
 // GAMES
-const games = require('./games')({ embed, fmt, parseAmount, gem });
+const games = require('./games')({ embed, fmt, parseAmount, gem, onTransfer: (from, to, amount) => clans.recordTip(from, to, amount) });
 const GAME_BUTTON = /^(new|make|tile|cash):/;
+
+// TICKETS
+const tickets = require('./tickets')({ embed });
 
 // CLANS
 const clans = require('./clans')({ embed, fmt, parseAmount });
@@ -575,6 +578,7 @@ console.error('Automatic giveaways failed:', error.message);
 }
 
 clans.start(ready);
+tickets.start(ready);
 
 try {
 customGiveaways.start(ready);
@@ -598,6 +602,8 @@ if (interaction.guildId !== GUILD_ID) return;
 try {
 if (interaction.customId?.startsWith('clan:')) {
 await clans.handle(interaction); // clan buttons, menus and pop-ups
+} else if (interaction.customId?.startsWith('ticket:')) {
+await tickets.handle(interaction);
 } else if (interaction.isChatInputCommand()) {
 await handleCommand(interaction);
 } else if (interaction.isButton()) {
