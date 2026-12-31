@@ -6,11 +6,17 @@ const { GemError } = store;
 
 store.db.exec('CREATE TABLE IF NOT EXISTS game_history (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, game TEXT NOT NULL, wager INTEGER NOT NULL, payout INTEGER NOT NULL, at INTEGER NOT NULL)');
 
-const TICK = 1_800; // time between multiplier steps
-const GROWTH = 1.15;
+const TICK = 1_000; // time between multiplier updates; Discord does not allow much faster
+const GROWTH = 1.08;
 const MAX_MULTIPLIER = 100;
 const CHALLENGE_LASTS = 2 * 60_000;
 const DUELS = { coin: '🪙 Coinflip Duel', race: '🏁 Gem Race Duel', roll: '🎲 High Roll Duel' };
+// what each duel lets the players pick
+const SIDES = {
+  coin: { Heads: '🪙 Heads', Tails: '🪙 Tails' },
+  race: { Red: '🔴 Red', Blue: '🔵 Blue', Green: '🟢 Green', Purple: '🟣 Purple' },
+  roll: { High: '⬆️ High wins', Low: '⬇️ Low wins' },
+};
 const step = (n) => Math.floor(GROWTH ** n * 100) / 100;
 
 module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, bump, onTransfer }) => {
@@ -91,11 +97,19 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
   const cashOut = (i, game) => i.update(land(game, true));
 
   // ---------- player against player ----------
-  async function challenge(i, kind, wager) {
+  // Shown privately after pressing a duel button, before the wager box.
+  function choose(i, kind) {
+    if (!SIDES[kind]) throw new GemError('This panel is old. Use the newest one.');
+    const buttons = Object.entries(SIDES[kind]).map(([side, label]) => button(`new:duel:${kind}.${side}`, label, ButtonStyle.Primary));
+    return i.reply({ ...view(DUELS[kind], 'Pick your side.', [row(...buttons)]), flags: MessageFlags.Ephemeral });
+  }
+
+  async function challenge(i, choice, wager) {
     const me = i.user.id;
-    if (!DUELS[kind]) throw new GemError('This panel is old. Use the newest one.');
+    const [kind, side] = choice.split('.');
+    if (!SIDES[kind]?.[side]) throw new GemError('This panel is old. Use the newest one.');
     if ([...active.values()].some((g) => g.owner === me && g.type === 'duel')) throw new GemError('You already have a challenge open.');
-    const game = { id: crypto.randomUUID(), type: 'duel', kind, owner: me, wager };
+    const game = { id: crypto.randomUUID(), type: 'duel', kind, side, owner: me, wager };
     store.stake(game.id, me, wager);
     active.set(game.id, game);
     game.timer = setTimeout(() => {
@@ -103,8 +117,10 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
       try { store.refund(game.id); } catch (error) { log(error); }
       i.deleteReply().catch(() => null);
     }, CHALLENGE_LASTS);
-    await i.reply(view(DUELS[kind], `<@${me}> challenges anyone for ${fmt(wager)}!\nThe winner takes ${fmt(wager * 2)}. Expires <t:${Math.ceil((Date.now() + CHALLENGE_LASTS) / 1000)}:R>.`,
-      [row(button(`tile:${game.id}:accept`, '⚔️ Accept', ButtonStyle.Success), button(`tile:${game.id}:cancel`, 'Cancel'))]));
+    const others = Object.entries(SIDES[kind]).filter(([name]) => name !== side);
+    const accepts = others.map(([name, label]) => button(`tile:${game.id}:${name}`, `Accept: ${label}`, ButtonStyle.Success));
+    await i.reply(view(DUELS[kind], `<@${me}> picked **${SIDES[kind][side]}** and challenges anyone for ${fmt(wager)}!\nThe winner takes ${fmt(wager * 2)}. Expires <t:${Math.ceil((Date.now() + CHALLENGE_LASTS) / 1000)}:R>.`,
+      [row(...accepts, button(`tile:${game.id}:cancel`, 'Cancel'))]));
     bump(i.channelId);
   }
 
@@ -119,6 +135,7 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
       return i.deleteReply();
     }
     if (me === game.owner) throw new GemError('You cannot accept your own challenge.');
+    if (choice === game.side || !SIDES[game.kind][choice]) throw new GemError('Pick one of the other sides.');
     store.stake(game.id, me, game.wager); // fails here if they cannot afford it
     clearTimeout(game.timer);
     active.delete(game.id);
@@ -132,31 +149,32 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
     record(loser, DUELS[game.kind].slice(3), game.wager, 0);
     onTransfer(loser, winner, game.wager); // duels do not count for clan wars
 
-    const lineup = `**P1** <@${game.owner}> vs **P2** <@${me}>`;
+    const lineup = `<@${game.owner}> **${SIDES[game.kind][game.side]}**\nvs\n<@${me}> **${SIDES[game.kind][choice]}**`;
+    const winningSide = first ? game.side : choice;
     let extra = '';
     let file = null;
     let wait = 2_000;
     await i.deferUpdate();
     if (game.kind === 'coin') {
-      file = { attachment: require('./art').coinGif(first, pot, `${first ? 'P1' : 'P2'} WINS`), name: 'duel.gif' };
+      file = { attachment: require('./art').coinGif(winningSide === 'Heads', pot, `${winningSide.toUpperCase()} WINS`), name: 'duel.gif' };
       wait = 3_000;
-      extra = 'P1 is Heads, P2 is Tails.';
+      extra = `It landed on **${winningSide}**.`;
     } else if (game.kind === 'race') {
-      const art = require('./gemrace')({ mine: 'Blue', bot: 'Red', won: first, payout: pot, labels: ['P1', 'P2'], result: `${first ? 'P1' : 'P2'} WINS` });
+      const art = require('./gemrace')({ mine: game.side, bot: choice, won: first, payout: pot, labels: ['P1', 'P2'], result: `${first ? 'P1' : 'P2'} WINS` });
       file = { attachment: art.data, name: 'duel.gif' };
       wait = art.ms;
-      extra = 'P1 is Blue, P2 is Red.';
+      extra = 'P1 is the challenger.';
     } else {
-      let a = 0, b = 0;
-      while (a === b) { a = crypto.randomInt(1, 101); b = crypto.randomInt(1, 101); }
-      if ((a > b) !== first) [a, b] = [b, a];
-      extra = `P1 rolled **${a}** and P2 rolled **${b}**.`;
+      const roll = crypto.randomInt(1, 101);
+      // the number has to agree with the winner: High takes 51-100, Low takes 1-50
+      const number = winningSide === 'High' ? 50 + Math.ceil(roll / 2) : Math.ceil(roll / 2);
+      extra = `The roll is **${number}** (1-50 is Low, 51-100 is High).`;
     }
-    await i.editReply({ ...view(DUELS[game.kind], `${lineup}\nRolling...`), ...(file && { files: [file], attachments: [] }) });
+    await i.editReply({ ...view(DUELS[game.kind], `${lineup}\n\nRolling...`, []), ...(file && { files: [file], attachments: [] }) });
     await sleep(wait);
-    await i.editReply(view(DUELS[game.kind], `${lineup}\n${extra}\n\n🏆 <@${winner}> wins ${fmt(pot)}!`));
+    await i.editReply(view(DUELS[game.kind], `${lineup}\n\n${extra}\n🏆 <@${winner}> wins ${fmt(pot)}!`));
     vanish(i);
   }
 
-  return { record, history, crash, cashOut, challenge, duel, DUELS };
+  return { record, history, crash, cashOut, choose, challenge, duel };
 };
