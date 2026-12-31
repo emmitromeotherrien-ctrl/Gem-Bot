@@ -291,7 +291,11 @@ module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
 
   async function handle(i) {
     const [action, id, extra] = i.customId.split(':');
-    if (action === 'new') return id === 'history' ? arcade.history(i) : form(i, id, extra);
+    if (action === 'new') {
+      if (id === 'history') return arcade.history(i);
+      if (id === 'duel' && !extra.includes('.')) return arcade.choose(i, extra);
+      return form(i, id, extra);
+    }
     if (action === 'make') return create(i, id, extra);
     const game = active.get(id);
     if (!game) throw new GemError('This game is over. If the bot restarted, your wager was refunded.');
