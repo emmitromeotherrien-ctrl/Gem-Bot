@@ -46,7 +46,7 @@ if (typeof store.stake !== 'function') {
 
 const PAYS = { dice: 1.4, flip: 1.95, race: 2 };
 const GEMS = [['Red', '🔴'], ['Blue', '🔵'], ['Green', '🟢'], ['Purple', '🟣']];
-const BUMP_AFTER = 4_000; // how soon a panel moves back below new chat messages
+const KEEP_FINISHED = 2 * 60_000; // finished games stay visible this long
 const TIMEOUT = 10 * 60_000;
 const COLORS = [['Red', '🟥'], ['Blue', '🟦'], ['Green', '🟩'], ['Yellow', '🟨']];
 const TILES = 20;
@@ -69,7 +69,7 @@ function total(hand) {
 const active = new Map(); // game id -> game
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-module.exports = ({ embed, fmt, parseAmount, gem }) => {
+module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
   const button = (id, label, style = ButtonStyle.Secondary, disabled = false) =>
     new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
   const row = (...items) => new ActionRowBuilder().addComponents(...items);
@@ -86,41 +86,16 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       () => [button('new:blackjack', 'Play Blackjack', ButtonStyle.Primary)]],
     race: ['GEMRACE_CHANNEL_ID', '🏁 Gem Race', `Pick your gem and set a wager. The bot gets another gem and you race down the dirt track. Cross the checkered line first to win ${PAYS.race}x.`,
       () => GEMS.map(([name, dot]) => button(`new:race:${name}`, `${dot} ${name}`))],
+    crash: ['CRASH_CHANNEL_ID', '🚀 Crash', 'The rocket climbs and the multiplier grows. Cash out before it blows up, or lose your wager.',
+      () => [button('new:crash', '🚀 Launch', ButtonStyle.Danger)]],
+    versus: ['VERSUS_CHANNEL_ID', '⚔️ Player vs Player', 'Challenge other players. You both put in the same wager and the winner takes it all.',
+      () => [button('new:duel:coin', '🪙 Coin Duel', ButtonStyle.Success), button('new:duel:race', '🏁 Race Duel', ButtonStyle.Success), button('new:duel:roll', '🎲 High Roll', ButtonStyle.Success)]],
   };
 
   // Games without a channel of their own share the coinflip channel.
   const channelOf = (key) => process.env[PANELS[key][0]] || process.env.COINFLIP_CHANNEL_ID;
 
-  // Sends a fresh panel to the bottom of its channel, then removes the old one.
-  async function postPanel(client, key) {
-    const [env, title, text, buttons] = PANELS[key];
-    const channel = await client.channels.fetch(channelOf(key));
-    if (!channel?.isTextBased() || channel.guildId !== process.env.GUILD_ID) throw new Error(`${env} is not a text channel in your server.`);
-    const saved = store.getMeta(`panel:${key}`);
-    const message = await channel.send(view(title, text, [row(...buttons())]));
-    store.setMeta(`panel:${key}`, message.id);
-    if (saved) await channel.messages.delete(saved).catch(() => null);
-  }
-
-  // Keeps the games below the chat: after someone talks in a game channel, its panels are posted again.
-  function stayAtBottom(client) {
-    const waiting = new Set();
-    client.on('messageCreate', (message) => {
-      const id = message.channelId;
-      const keys = Object.keys(PANELS).filter((key) => channelOf(key) === id);
-      if (!keys.length || message.author.id === client.user.id || waiting.has(id)) return;
-      waiting.add(id);
-      setTimeout(async () => {
-        waiting.delete(id); // anything said from now on starts another round
-        for (const key of keys) await postPanel(client, key).catch(log);
-      }, BUMP_AFTER);
-    });
-  }
-
-  async function postPanels(client) {
-    for (const key of Object.keys(PANELS)) await postPanel(client, key);
-    stayAtBottom(client);
-  }
+  const { postPanels, bump } = require('./panels')({ PANELS, channelOf, view, button, row });
 
   const clear = (game) => { clearTimeout(game.timer); active.delete(game.id); };
   const log = (error) => console.error('Game error:', error.message);
@@ -134,18 +109,23 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
           play(game.last, game, finish(game, onTable(game))).then(() => vanish(game.last)).catch(log);
           return;
         }
-        if (game.type === 'mines' && game.safe.size) store.settle(game.id, game.owner, payout(game));
-        else store.refund(game.id);
+        if (game.type === 'mines' && game.safe.size) {
+          store.settle(game.id, game.owner, payout(game));
+          record(game.owner, 'Mines', game.wager, payout(game));
+        } else store.refund(game.id);
         const note = 'This game timed out. Wagers were refunded, or your Mines winnings were cashed out.';
         game.edit?.(view('⌛ Game Closed', note)).then(() => vanish(game.last)).catch(log);
       } catch (error) { log(error); }
     }, TIMEOUT);
   }
 
-  // Removes a finished game from the channel after 60 seconds.
-  const vanish = (i) => setTimeout(() => i.deleteReply().catch(() => null), 60_000).unref();
+  // Removes a finished game from the channel. It stays in the player's history.
+  const vanish = (i) => setTimeout(() => i.deleteReply().catch(() => null), KEEP_FINISHED).unref();
 
-  // Dice and coinflip: the result is paid first, then the 3D animation plays. Only the player sees it.
+  const arcade = require('./arcade')({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, bump, onTransfer });
+  const { record } = arcade;
+
+  // Dice and coinflip: the result is paid first, then the 3D animation plays.
   async function instant(i, type, pick, wager) {
     const dice = type === 'dice';
     const names = dice ? COLORS.map(([name]) => name) : ['Heads', 'Tails'];
@@ -155,14 +135,16 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const id = crypto.randomUUID();
     store.stake(id, i.user.id, wager);
     const balance = store.settle(id, i.user.id, won);
+    record(i.user.id, dice ? 'Dice' : 'Coinflip', wager, won);
     const title = dice ? '🎲 Rolling...' : '🪙 Flipping...';
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    await i.deferReply();
     const file = { attachment: dice ? diceGif(rolls, names.indexOf(pick), won) : coinGif(rolls[0] === 0, won), name: `${type}.gif` };
-    await i.editReply({ ...view(title, `You picked **${pick}**.`), files: [file] });
+    await i.editReply({ ...view(title, `<@${i.user.id}> picked **${pick}** and bet ${fmt(wager)}.`), files: [file] });
+    bump(i.channelId);
     await sleep(3000);
     const landed = rolls.map((n) => (dice ? `${COLORS[n][1]} ${names[n]}` : names[n])).join(' • ');
-    const outcome = won ? `🎉 You won ${fmt(won)}!` : `You lost ${fmt(wager)}.`;
-    await i.editReply(view(won ? '✨ You Win!' : '💨 You Lose', `**${landed}**\nYou picked **${pick}**.\n${outcome}\nBalance: ${fmt(balance)}`));
+    const outcome = won ? `🎉 Won ${fmt(won)}!` : `Lost ${fmt(wager)}.`;
+    await i.editReply(view(won ? '✨ Winner!' : '💨 No Win', `**${landed}**\n<@${i.user.id}> picked **${pick}** and bet ${fmt(wager)}.\n${outcome}\nBalance: ${fmt(balance)}`));
     vanish(i);
   }
 
@@ -177,14 +159,16 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const id = crypto.randomUUID();
     store.stake(id, i.user.id, wager);
     const balance = store.settle(id, i.user.id, prize);
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    record(i.user.id, 'Gem Race', wager, prize);
+    await i.deferReply();
     const art = require('./gemrace')({ mine: pick, bot, won, payout: prize });
     const icon = (name) => `${GEMS.find(([n]) => n === name)[1]} ${name}`;
-    const lineup = `You: **${icon(pick)}**\nBot: **${icon(bot)}**`;
+    const lineup = `<@${i.user.id}> bet ${fmt(wager)}\nPlayer: **${icon(pick)}**\nBot: **${icon(bot)}**`;
     await i.editReply({ ...view('🏁 They\'re off!', lineup), files: [{ attachment: art.data, name: 'race.gif' }] });
+    bump(i.channelId);
     await sleep(art.ms);
-    const outcome = won ? `🎉 You won ${fmt(prize)}!` : `You lost ${fmt(wager)}.`;
-    await i.editReply(view(won ? '✨ Your Gem Wins!' : '💨 The Bot Wins', `${lineup}\n\n${outcome}\nBalance: ${fmt(balance)}`));
+    const outcome = won ? `🎉 Won ${fmt(prize)}!` : `You lost ${fmt(wager)}.`;
+    await i.editReply(view(won ? '✨ The Gem Wins!' : '💨 The Bot Wins', `${lineup}\n\n${outcome}\nBalance: ${fmt(balance)}`));
     vanish(i);
   }
 
@@ -203,7 +187,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       return button(`tile:${game.id}:${t}`, mine ? '💣' : '❔', mine ? ButtonStyle.Danger : ButtonStyle.Secondary, over);
     })));
     if (!over) rows.push(row(button(`cash:${game.id}`, `Cash out ${payout(game).toLocaleString('en-US')}`, ButtonStyle.Primary, !game.safe.size)));
-    return view(title, `Wager: ${fmt(game.wager)} • Mines: **${game.mines.size}**\nSafe tiles: **${game.safe.size}**\n${extra}`, rows);
+    return view(title, `<@${game.owner}> • Wager: ${fmt(game.wager)} • Mines: **${game.mines.size}**\nSafe tiles: **${game.safe.size}**\n${extra}`, rows);
   }
 
   const cards = (hand) => hand.map((card) => `\`${card}\``).join(' ');
@@ -218,9 +202,9 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     return {
       ms: art.ms,
       // shown while the cards move
-      first: { ...view('🃏 Blackjack', `Wager: ${fmt(game.wager)}`, buttons(true)), files: [{ attachment: art.data, name: 'blackjack.gif' }], attachments: [] },
+      first: { ...view('🃏 Blackjack', `<@${game.owner}> • Wager: ${fmt(game.wager)}`, buttons(true)), files: [{ attachment: art.data, name: 'blackjack.gif' }], attachments: [] },
       // shown once they have landed
-      last: view(result?.title ?? '🃏 Your move', `Wager: ${fmt(game.wager)}\n\n${hands}\n\n${result?.outcome ?? 'Hit or Stand?'}`, buttons(false)),
+      last: view(result?.title ?? '🃏 Blackjack', `<@${game.owner}> • Wager: ${fmt(game.wager)}\n\n${hands}\n\n${result?.outcome ?? 'Hit or Stand?'}`, buttons(false)),
     };
   }
 
@@ -242,6 +226,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     else if (mine === theirs) { won = game.wager; title = '🤝 Push'; label = 'PUSH'; }
     clear(game);
     const balance = store.settle(game.id, game.owner, won);
+    record(game.owner, 'Blackjack', game.wager, won);
     const outcome = `${won > game.wager ? `🎉 You received ${fmt(won)}!` : won ? 'Your wager was returned.' : `You lost ${fmt(game.wager)}.`}\nBalance: ${fmt(balance)}`;
     return table(game, { seen, reveal: true, result: { title, label, won, outcome } });
   }
@@ -269,9 +254,10 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     expire(game);
     game.last = i;
     game.edit = (payload) => game.last.editReply(payload);
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    await i.deferReply();
     const done = total(game.hand) === 21 || total(game.dealer) === 21; // a blackjack ends it at once
     await play(i, game, done ? finish(game) : table(game));
+    bump(i.channelId);
     if (done) vanish(i);
   }
 
@@ -285,6 +271,8 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
     if (type === 'blackjack') return deal(i, wager);
+    if (type === 'crash') return arcade.crash(i, wager);
+    if (type === 'duel') return arcade.challenge(i, side, wager);
     if (type === 'race') return gemRace(i, side, wager);
     if (type !== 'mines') return instant(i, type, side, wager);
     if ([...active.values()].some((g) => g.owner === i.user.id && g.type === 'mines')) throw new GemError('Finish your current Mines game first.');
@@ -295,21 +283,24 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     store.stake(game.id, i.user.id, wager);
     active.set(game.id, game);
     expire(game);
-    await i.reply({ ...board(game), flags: MessageFlags.Ephemeral });
+    await i.reply(board(game));
+    bump(i.channelId);
     game.last = i;
     game.edit = (payload) => game.last.editReply(payload);
   }
 
   async function handle(i) {
     const [action, id, extra] = i.customId.split(':');
-    if (action === 'new') return form(i, id, extra);
+    if (action === 'new') return id === 'history' ? arcade.history(i) : form(i, id, extra);
     if (action === 'make') return create(i, id, extra);
     const game = active.get(id);
     if (!game) throw new GemError('This game is over. If the bot restarted, your wager was refunded.');
     const me = i.user.id;
+    if (game.type === 'duel') return arcade.duel(i, game, extra);
     if (me !== game.owner) throw new GemError('This is not your game.');
     const tile = Number(extra);
     game.last = i;
+    if (game.type === 'crash') return arcade.cashOut(i, game);
     if (game.type === 'blackjack') {
       await i.deferUpdate();
       if (game.busy || !active.has(game.id)) return; // a second click while the cards were moving
@@ -325,6 +316,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
       if (game.mines.has(tile)) {
         clear(game);
         store.settle(game.id, me, 0);
+        record(me, 'Mines', game.wager, 0);
         await i.update(board(game, true, '💥 Boom!', `You lost ${fmt(game.wager)}.`));
         return vanish(i);
       }
@@ -334,6 +326,7 @@ module.exports = ({ embed, fmt, parseAmount, gem }) => {
     const won = payout(game); // cash out, or every safe tile found
     clear(game);
     const balance = store.settle(game.id, me, won);
+    record(me, 'Mines', game.wager, won);
     await i.update(board(game, true, '💰 Cashed Out', `You received ${fmt(won)}\nBalance: ${fmt(balance)}`));
     vanish(i);
   }
