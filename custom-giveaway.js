@@ -163,6 +163,21 @@ async function finishGiveaway(client, id) {
 
   if (!channel?.isTextBased()) return;
 
+  // This winner message is never deleted.
+  if (winners.length) {
+    const mentions = winners.map(user => `<@${user}>`).join(' ');
+    await channel.send({
+      content: mentions,
+      embeds: [{
+        color: 0x7b2cbf,
+        title: '🏆 Giveaway Winner',
+        description: `${mentions} won **${giveaway.amount.toLocaleString('en-US')} reward gems**` +
+          `${winners.length > 1 ? ' each' : ''} in a giveaway hosted by <@${giveaway.host_id}>!`
+      }],
+      allowedMentions: { users: winners.slice(0, 100) }
+    }).catch(error => console.error('Winner message failed:', error.message));
+  }
+
   const message = await channel.messages.fetch(giveaway.message_id)
     .catch(() => null);
 
