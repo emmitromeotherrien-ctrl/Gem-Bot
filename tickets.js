@@ -1,6 +1,7 @@
 // Private tickets opened from the buy server gems channel.
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const store = require('./database');
+const { panelCard } = require('./banner');
 const { db, GemError } = store;
 
 db.exec('CREATE TABLE IF NOT EXISTS tickets (channel TEXT PRIMARY KEY, user TEXT NOT NULL UNIQUE)');
@@ -78,11 +79,17 @@ module.exports = ({ embed }) => {
     }
     if (!id) return console.log('Tickets off: no buy server gems channel found. Set TICKET_CHANNEL_ID.');
     const channel = await client.channels.fetch(id);
-    const payload = card('🎫 Buy Server Gems', 'Press the button to open a private ticket with staff.', button('open', 'Open ticket', ButtonStyle.Success));
+    const payload = panelCard('tickets', 'BUY SERVER GEMS', 'PRIVATE TICKET WITH STAFF', [
+      '### 🎫 Need help buying?\nPress the button. A private channel opens that only you and staff can see.',
+      new ActionRowBuilder().addComponents(button('open', '🎫 Open ticket', ButtonStyle.Success)),
+    ]);
     const saved = store.getMeta('ticket_panel');
     const old = saved ? await channel.messages.fetch(saved).catch(() => null) : null;
-    if (old) await old.edit(payload);
-    else store.setMeta('ticket_panel', (await channel.send(payload)).id);
+    if (old?.flags?.has(MessageFlags.IsComponentsV2)) await old.edit({ ...payload, attachments: [] });
+    else {
+      store.setMeta('ticket_panel', (await channel.send(payload)).id);
+      await old?.delete().catch(() => null);
+    }
     console.log('Tickets ready.');
   }
 
