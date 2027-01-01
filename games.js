@@ -86,7 +86,7 @@ module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
       () => [button('new:blackjack', 'Play Blackjack', ButtonStyle.Primary)]],
     race: ['GEMRACE_CHANNEL_ID', '🏁 Gem Race', `Pick your gem and set a wager. The bot gets another gem and you race down the dirt track. Cross the checkered line first to win ${PAYS.race}x.`,
       () => GEMS.map(([name, dot]) => button(`new:race:${name}`, `${dot} ${name}`))],
-    crash: ['CRASH_CHANNEL_ID', '🚀 Crash', 'The rocket climbs and the multiplier grows. Cash out before it blows up, or lose your wager.',
+    crash: ['CRASH_CHANNEL_ID', '🚀 Crash', 'The multiplier races up by 0.01. Cash out before the ship blows up, or lose your wager. You can also set an auto cash out.',
       () => [button('new:crash', '🚀 Launch', ButtonStyle.Danger)]],
     versus: ['VERSUS_CHANNEL_ID', '⚔️ Player vs Player', 'Challenge other players. You both put in the same wager and the winner takes it all.',
       () => [button('new:duel:coin', '🪙 Coin Duel', ButtonStyle.Success), button('new:duel:race', '🏁 Race Duel', ButtonStyle.Success), button('new:duel:roll', '🎲 High Roll', ButtonStyle.Success)]],
@@ -95,7 +95,7 @@ module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
   // Games without a channel of their own share the coinflip channel.
   const channelOf = (key) => process.env[PANELS[key][0]] || process.env.COINFLIP_CHANNEL_ID;
 
-  const { postPanels, bump } = require('./panels')({ PANELS, channelOf, view, button, row });
+  const { postPanels, bump } = require('./panels')({ PANELS, channelOf, button, row });
 
   const clear = (game) => { clearTimeout(game.timer); active.delete(game.id); };
   const log = (error) => console.error('Game error:', error.message);
@@ -262,8 +262,9 @@ module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
   }
 
   function form(i, type, side = '') {
-    const input = (id, label, hint) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(24));
+    const input = (id, label, hint, needed = true) => row(new TextInputBuilder().setCustomId(id).setLabel(label).setPlaceholder(hint).setStyle(TextInputStyle.Short).setRequired(needed).setMaxLength(24));
     const rows = [input('wager', 'Wager', '100, 1k, 1m, 1b, 1t')];
+    if (type === 'crash') rows.push(input('auto', 'Auto cash out at (optional)', '2.00', false));
     if (type === 'mines') rows.push(input('mines', 'Number of mines (1 to 19)', '3'));
     return i.showModal(new ModalBuilder().setCustomId(`make:${type}:${side}`).setTitle('Set your wager').addComponents(...rows));
   }
@@ -271,7 +272,7 @@ module.exports = ({ embed, fmt, parseAmount, gem, onTransfer = () => {} }) => {
   async function create(i, type, side) {
     const wager = parseAmount(i.fields.getTextInputValue('wager'));
     if (type === 'blackjack') return deal(i, wager);
-    if (type === 'crash') return arcade.crash(i, wager);
+    if (type === 'crash') return arcade.crash(i, wager, i.fields.getTextInputValue('auto'));
     if (type === 'duel') return arcade.challenge(i, side, wager);
     if (type === 'race') return gemRace(i, side, wager);
     if (type !== 'mines') return instant(i, type, side, wager);
