@@ -92,6 +92,20 @@ function parseDuration(input) {
   return duration;
 }
 
+// Prizes go straight into the winner's normal gem balance.
+function pay(key, userId, amount) {
+  const room = Number.MAX_SAFE_INTEGER - store.user(userId).balance;
+  if (Math.min(amount, room) > 0) store.adjust(key, userId, Math.min(amount, room));
+}
+
+// Winners from before this fix were paid into a separate "reward" balance. Move it over once.
+const payOld = () => db.transaction(() => {
+  const owed = db.prepare('SELECT * FROM reward_balances WHERE balance > 0').all();
+  for (const row of owed) pay(`owed:${row.user_id}:${Date.now()}`, row.user_id, row.balance);
+  db.prepare('UPDATE reward_balances SET balance = 0').run();
+  return owed.length;
+})();
+
 function entryButton(id, disabled = false) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -133,25 +147,7 @@ async function finishGiveaway(client, id) {
 
     if (!result.changes) return;
 
-    for (const userId of winners) {
-      db.prepare(
-        'INSERT OR IGNORE INTO reward_balances (user_id) VALUES (?)'
-      ).run(userId);
-
-      const current = db.prepare(
-        'SELECT balance FROM reward_balances WHERE user_id = ?'
-      ).get(userId).balance;
-
-      const next = current + giveaway.amount;
-
-      if (!Number.isSafeInteger(next)) {
-        throw new Error(`Reward balance limit reached for ${userId}`);
-      }
-
-      db.prepare(
-        'UPDATE reward_balances SET balance = ? WHERE user_id = ?'
-      ).run(next, userId);
-    }
+    for (const userId of winners) pay(`custom:${id}:${userId}`, userId, giveaway.amount);
   })();
 
   const timer = timers.get(id);
@@ -171,7 +167,7 @@ async function finishGiveaway(client, id) {
       embeds: [{
         color: 0x7b2cbf,
         title: '🏆 Giveaway Winner',
-        description: `${mentions} won **${giveaway.amount.toLocaleString('en-US')} reward gems**` +
+        description: `${mentions} won **${giveaway.amount.toLocaleString('en-US')} gems**` +
           `${winners.length > 1 ? ' each' : ''} in a giveaway hosted by <@${giveaway.host_id}>!`
       }],
       allowedMentions: { users: winners.slice(0, 100) }
@@ -186,7 +182,7 @@ async function finishGiveaway(client, id) {
   const total = `**Entries:** ${entryCount(id)}\n\n`;
   const description = total + (winners.length
     ? `${winners.map(user => `<@${user}>`).join('\n')}\n\n` +
-      `Each winner received ${giveaway.amount.toLocaleString('en-US')} reward gems!`
+      `Each winner received ${giveaway.amount.toLocaleString('en-US')} gems!`
     : 'Nobody entered this giveaway.');
 
   await message.edit({
@@ -305,33 +301,10 @@ const commands = [
         .setRequired(true)
         .setMaxLength(10)
     )
-    .setDMPermission(false),
-
-  new SlashCommandBuilder()
-    .setName('rewardbalance')
-    .setDescription('Check your separate giveaway reward balance')
     .setDMPermission(false)
 ];
 
 async function handleCommand(interaction, { embed, fmt }) {
-  if (interaction.commandName === 'rewardbalance') {
-    const row = db.prepare(
-      'SELECT balance FROM reward_balances WHERE user_id = ?'
-    ).get(interaction.user.id);
-
-    const balance = row?.balance ?? 0;
-
-    return interaction.reply({
-      embeds: [
-        embed(
-          '🎁 Giveaway Reward Balance',
-          `You have **${balance.toLocaleString('en-US')}** reward gems.\n\nThese rewards are separate from your regular gem balance.`
-        )
-      ],
-      flags: MessageFlags.Ephemeral
-    });
-  }
-
   if (interaction.commandName !== 'giveaway') return false;
 
   if (!interaction.memberPermissions?.has(
@@ -433,6 +406,9 @@ async function handleButton(interaction) {
 }
 
 function start(client) {
+  const paid = payOld();
+  if (paid) console.log(`Paid ${paid} past giveaway winner(s) into their gem balance.`);
+
   const active = db.prepare(
     'SELECT * FROM custom_giveaways WHERE ended = 0'
   ).all();
