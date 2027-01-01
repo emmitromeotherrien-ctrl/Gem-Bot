@@ -4,6 +4,7 @@ const {
   StringSelectMenuBuilder, UserSelectMenuBuilder,
 } = require('discord.js');
 
+const { panelCard } = require('./banner');
 const PAGE = 10;
 const INVITE_LASTS = 24 * 60 * 60_000;
 const MODES = { open: 'Anyone can join', apply: 'Apply to join', invite: 'Invite only' };
@@ -37,9 +38,11 @@ module.exports = (clans) => {
 
   function panel() {
     const top = ranking().slice(0, 10).map((c, n) => `${PLACES[n] ?? `**${n + 1}.**`} ${tag(c)} (${c.members}/${slots(c)}): ${fmt(c.gems)}`);
-    return card('🛡️ Clans', `Team up, climb the board and fight in clan wars.\n\n**Top Clans**\n${top.join('\n') || 'No clans yet. Be the first!'}`, [
-      row(button('create', 'Create', ButtonStyle.Success), button('find', 'Find', ButtonStyle.Primary), button('mine', 'My Clan', ButtonStyle.Primary)),
-      row(button('upgrade', '➕ Upgrade'), button('settings', '⚙️ Settings'), button('leave', 'Leave', ButtonStyle.Danger)),
+    return panelCard('clans', 'CLANS', 'TEAM UP AND CLIMB THE BOARD', [
+      `### 🏆 Top Clans\n${top.join('\n') || 'No clans yet. Be the first!'}`, null,
+      row(button('create', '✨ Create', ButtonStyle.Success), button('find', '🔎 Find', ButtonStyle.Primary), button('mine', '🛡️ My Clan', ButtonStyle.Primary)),
+      row(button('upgrade', '➕ Upgrade'), button('settings', '⚙️ Settings'), button('leave', '🚪 Leave', ButtonStyle.Danger)),
+      '-# Win clan wars to split prizes with your team',
     ]);
   }
 
@@ -49,7 +52,7 @@ module.exports = (clans) => {
       const channel = await textChannel(client, await clanChannel(client));
       const saved = store.getMeta('clan_panel');
       const old = saved && !bottom ? await channel.messages.fetch(saved).catch(() => null) : null;
-      if (old) return old.edit(panel());
+      if (old?.flags?.has(MessageFlags.IsComponentsV2)) return old.edit({ ...panel(), attachments: [] });
       const message = await channel.send(panel());
       store.setMeta('clan_panel', message.id);
       if (saved) await channel.messages.delete(saved).catch(() => null);
