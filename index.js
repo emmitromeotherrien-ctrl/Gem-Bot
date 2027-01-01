@@ -10,6 +10,7 @@ EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle
 const store = require('./database');
 const { GemError } = store;
 const ranks = require('./ranks');
+const { tint } = require('./banner');
 const customGiveaways = require('./custom-giveaway');
 
 const { DISCORD_TOKEN, GUILD_ID, PORT } = process.env;
@@ -32,7 +33,7 @@ const gem = { text: '💎', id: null, url: null };
 const fmt = amount => `${gem.text} **${Number(amount).toLocaleString('en-US')}**`;
 const embed = (title, description) =>
 new EmbedBuilder()
-.setColor(0x7b2cbf)
+.setColor(tint(title))
 .setTitle(title)
 .setDescription(description)
 .setThumbnail(gem.url)
@@ -141,6 +142,9 @@ const GAME_BUTTON = /^(new|make|tile|cash):/;
 // TICKETS
 const tickets = require('./tickets')({ embed });
 
+// EVENTS
+const events = require('./events')({ embed, fmt, parseAmount });
+
 // CLANS
 const clans = require('./clans')({ embed, fmt, parseAmount });
 
@@ -173,7 +177,8 @@ new SlashCommandBuilder()
 
 new SlashCommandBuilder().setName('leaderboard').setDescription('Show the richest members'),
 
-adminCommand('give', 'Admin: start a gem giveaway')
+adminCommand('give', 'Moderator: start a gem giveaway')
+.setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
 .addStringOption(option => amountOption(option, 'Gems each winner gets'))
 .addIntegerOption(option =>
 option.setName('winners').setDescription('How many can claim').setMinValue(1).setMaxValue(100)
@@ -184,6 +189,7 @@ adminCommand('addgems', 'Admin: add or remove gems')
 .addStringOption(option => amountOption(option, 'Example: 10k or -10k to remove')),
 
 ...customGiveaways.commands,
+...events.commands,
 ...clans.commands
 ].map(command => command.setDMPermission(false).toJSON());
 
@@ -303,7 +309,11 @@ console.error('Member rank update failed:', error.message);
 async function handleCommand(interaction) {
 const name = interaction.commandName;
 
-if (name === 'giveaway' || name === 'rewardbalance') {
+if (name === 'event') {
+return events.handleCommand(interaction);
+}
+
+if (name === 'giveaway') {
 return customGiveaways.handleCommand(interaction, { embed, fmt });
 }
 
@@ -314,7 +324,11 @@ return clans.handleCommand(interaction);
 if (ONLY_IN[name] && interaction.channelId !== ONLY_IN[name]) {
 throw new GemError(`Use /${name} in <#${ONLY_IN[name]}>.`);}
 
-if (['give', 'addgems'].includes(name) && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+if (name === 'give' && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
+throw new GemError('Only moderators can use this command.');
+}
+
+if (name === 'addgems' && !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
 throw new GemError('Only administrators can use this command.');
 }
 
@@ -602,6 +616,8 @@ if (interaction.guildId !== GUILD_ID) return;
 try {
 if (interaction.customId?.startsWith('clan:')) {
 await clans.handle(interaction); // clan buttons, menus and pop-ups
+} else if (interaction.customId?.startsWith('event:')) {
+await events.handle(interaction);
 } else if (interaction.customId?.startsWith('ticket:')) {
 await tickets.handle(interaction);
 } else if (interaction.isChatInputCommand()) {
@@ -644,7 +660,7 @@ if (message.guildId !== GUILD_ID || message.author.bot || message.webhookId || m
 if (NO_REWARD.has(message.channelId) || NO_REWARD.has(message.channel?.parentId)) return;
 
 try {
-const result = store.timedReward('last_chat', message.author.id, CHAT_REWARD, CHAT_COOLDOWN);
+const result = store.timedReward('last_chat', message.author.id, CHAT_REWARD * events.chatBoost(), CHAT_COOLDOWN);
 
 if (!result.left) {  
   await ranks.apply(message.member);  
