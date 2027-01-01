@@ -6,9 +6,7 @@ const { GemError } = store;
 
 store.db.exec('CREATE TABLE IF NOT EXISTS game_history (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, game TEXT NOT NULL, wager INTEGER NOT NULL, payout INTEGER NOT NULL, at INTEGER NOT NULL)');
 
-const TICK = 1_000; // time between multiplier updates; Discord does not allow much faster
-const GROWTH = 1.08;
-const MAX_MULTIPLIER = 100;
+const GRACE = 0.6; // seconds
 const CHALLENGE_LASTS = 2 * 60_000;
 const DUELS = { coin: '🪙 Coinflip Duel', race: '🏁 Gem Race Duel', roll: '🎲 High Roll Duel' };
 // what each duel lets the players pick
@@ -17,7 +15,6 @@ const SIDES = {
   race: { Red: '🔴 Red', Blue: '🔵 Blue', Green: '🟢 Green', Purple: '🟣 Purple' },
   roll: { High: '⬆️ High wins', Low: '⬇️ Low wins' },
 };
-const step = (n) => Math.floor(GROWTH ** n * 100) / 100;
 
 module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, bump, onTransfer }) => {
   const log = (error) => console.error('Game error:', error.message);
@@ -41,60 +38,64 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
     return 0.97 / (crypto.randomInt(1, 1e9 + 1) / 1e9);
   }
 
-  const flightView = (game) => view('🚀 Crash', `<@${game.owner}> bet ${fmt(game.wager)}\n# ${game.mult.toFixed(2)}x\nCash out now for ${fmt(Math.floor(game.wager * game.mult))}`,
-    [row(button(`cash:${game.id}`, `💰 Cash out ${game.mult.toFixed(2)}x`, ButtonStyle.Success))]);
+  const picture = (payload, data, name) => {
+    payload.embeds[0].setImage(`attachment://${name}`);
+    return { ...payload, files: [{ attachment: data, name }], attachments: [] };
+  };
 
-  // Ends a flight and works out its final message. Runs without waiting, so it can only happen once.
-  function land(game, cashed) {
-    const won = cashed ? Math.floor(game.wager * game.mult) : 0;
+  // Seconds of flight so far. GRACE makes up for the picture loading on the player's screen.
+  const flown = (game) => (Date.now() - game.started) / 1000 - GRACE;
+
+  // Ends a flight and shows the result. mult is what the player gets paid at, or 0 for a crash.
+  // Everything before the first await happens at once, so a flight can only end one time.
+  async function land(game, mult) {
+    if (game.done) return;
     game.done = true;
+    clearTimeout(game.timer);
     active.delete(game.id);
+    const won = Math.floor(game.wager * mult);
     const balance = store.settle(game.id, game.owner, won);
     record(game.owner, 'Crash', game.wager, won);
-    game.final = cashed
-      ? view('💰 Cashed Out', `<@${game.owner}> bet ${fmt(game.wager)}\n# ${game.mult.toFixed(2)}x\nWon ${fmt(won)}\nThe ship would have crashed at **${game.crash.toFixed(2)}x**.\nBalance: ${fmt(balance)}`)
-      : view('💥 Crashed!', `<@${game.owner}> lost ${fmt(game.wager)}\n# ${game.mult.toFixed(2)}x was the last stop\nBalance: ${fmt(balance)}`);
-    return game.final;
+    const pictures = require('./crash');
+    const payload = mult
+      ? picture(view('💰 Cashed Out', `<@${game.owner}> bet ${fmt(game.wager)}\n## ${mult.toFixed(2)}x → ${fmt(won)}\nThe ship went on to crash at **${game.crash.toFixed(2)}x**.\nBalance: ${fmt(balance)}`), pictures.cashed(mult), 'cashed.gif')
+      : picture(view('💥 Crashed!', `<@${game.owner}> lost ${fmt(game.wager)}\n## Blew up at ${game.crash.toFixed(2)}x\nBalance: ${fmt(balance)}`), pictures.exploded(game.crash), 'crashed.gif');
+    await game.message.editReply(payload);
+    vanish(game.message);
   }
 
-  async function crash(i, wager) {
+  async function crash(i, wager, autoText = '') {
     const me = i.user.id;
     if ([...active.values()].some((g) => g.owner === me && g.type === 'crash')) throw new GemError('Your rocket is still flying.');
-    const game = { id: crypto.randomUUID(), type: 'crash', owner: me, wager, mult: 1, crash: Math.max(1, Math.floor(crashPoint() * 100) / 100) };
+    const pictures = require('./crash');
+    const typed = autoText.trim().replace(/x$/i, '');
+    const auto = typed ? Math.floor(Number(typed) * 100) / 100 : 0;
+    if (typed && !(auto > 1 && auto <= pictures.TOP)) throw new GemError(`Auto cash out must be a number from 1.01 to ${pictures.TOP}, or left empty.`);
+    const game = { id: crypto.randomUUID(), type: 'crash', owner: me, wager, message: i, crash: Math.max(1, Math.floor(crashPoint() * 100) / 100) };
     store.stake(game.id, me, wager);
     active.set(game.id, game);
     try {
       await i.deferReply();
-      const pictures = require('./crash');
-      const explode = async () => {
-        const payload = land(game, false);
-        await i.editReply({ ...payload, files: [{ attachment: pictures.exploded(game.crash), name: 'crashed.gif' }], attachments: [] });
-      };
-      if (game.crash <= 1) {
-        await explode(); // blew up on the launch pad
-      } else {
-        await i.editReply({ ...flightView(game), files: [{ attachment: pictures.flying(), name: 'rocket.gif' }] });
-        bump(i.channelId);
-        for (let n = 1; !game.done; n++) {
-          await sleep(TICK);
-          if (game.done) break;
-          const next = step(n);
-          if (next >= game.crash) { await explode(); break; }
-          if (next >= MAX_MULTIPLIER) { game.mult = next; await i.editReply(land(game, true)); break; }
-          const shown = { ...game, mult: next };
-          await i.editReply(flightView(shown));
-          if (!game.done) game.mult = next; // you are paid what you can see
-          else await i.editReply(game.final); // cashed out while this update was on its way
-        }
-      }
+      if (game.crash <= 1) return await land(game, 0); // blew up on the launch pad
+      const text = `<@${game.owner}> bet ${fmt(game.wager)}${auto ? `\nAuto cash out at **${auto.toFixed(2)}x**` : ''}`;
+      const flight = view('🚀 Crash', text, [row(button(`cash:${game.id}`, '💰 CASH OUT', ButtonStyle.Success))]);
+      await i.editReply(picture(flight, pictures.flying(), 'rocket.gif'));
+      game.started = Date.now();
+      bump(i.channelId);
+      const target = auto || pictures.TOP;
+      const pays = target < game.crash; // does the ship get that far?
+      game.timer = setTimeout(() => land(game, pays ? target : 0).catch(log), (pictures.secondsFor(pays ? target : game.crash) + GRACE) * 1000);
     } catch (error) {
-      if (!game.done) { active.delete(game.id); store.refund(game.id); }
+      if (!game.done) { game.done = true; active.delete(game.id); store.refund(game.id); }
       throw error;
     }
-    vanish(i);
   }
 
-  const cashOut = (i, game) => i.update(land(game, true));
+  async function cashOut(i, game) {
+    if (!game.started) return i.deferUpdate(); // still launching
+    const mult = require('./crash').multiplierAt(flown(game));
+    await Promise.all([i.deferUpdate(), land(game, mult < game.crash ? mult : 0)]);
+  }
 
   // ---------- player against player ----------
   // Shown privately after pressing a duel button, before the wager box.
@@ -175,6 +176,8 @@ module.exports = ({ fmt, view, button, row, ButtonStyle, active, sleep, vanish, 
     await i.editReply(view(DUELS[game.kind], `${lineup}\n\n${extra}\n🏆 <@${winner}> wins ${fmt(pot)}!`));
     vanish(i);
   }
+
+  setImmediate(() => require('./crash').flying()); // drawn once, at startup
 
   return { record, history, crash, cashOut, choose, challenge, duel };
 };
