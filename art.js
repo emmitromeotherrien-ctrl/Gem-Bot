@@ -172,4 +172,4 @@ const coinGif = (heads, won, label) => { // label replaces the banner words in d
 // Blackjack is drawn in cards.js. It is loaded on first use, after everything here is ready.
 const blackjackGif = (options) => require('./cards')(options);
 
-module.exports = { diceGif, coinGif, blackjackGif, W, H, head, sprite, paste, text, confetti, gif, short };
+module.exports = { lzw, nearest, palette, diceGif, coinGif, blackjackGif, W, H, head, sprite, paste, text, confetti, gif, short };
